@@ -96,6 +96,8 @@ interface AccessTokenClaims {
   email: string;
   role: string;
   roleId?: string;
+  siteId?: string | null;
+  siteIds?: string[];
   purpose?: string;
   type?: string;
   mustChangePassword?: boolean;
@@ -345,6 +347,12 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
             email: payload.email,
             role: payload.role as any,
             roleId: payload.roleId,
+            siteId: (payload as any).siteId || null,
+            siteIds: Array.isArray((payload as any).siteIds)
+              ? (payload as any).siteIds
+              : (payload as any).siteId
+                ? [(payload as any).siteId]
+                : [],
           };
           return next();
         }
@@ -452,6 +460,12 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
         email: payload.email,
         role: payload.role as any,
         roleId: payload.roleId,
+        siteId: (payload as any).siteId || null,
+        siteIds: Array.isArray((payload as any).siteIds)
+          ? (payload as any).siteIds
+          : (payload as any).siteId
+            ? [(payload as any).siteId]
+            : [],
         permissions: Array.isArray((payload as any).permissions)
           ? (payload as any).permissions
           : [],

@@ -11,6 +11,7 @@ datasource db {
 model FileRecord {
   id           String    @id @default(dbgenerated("uuid_generate_v7()")) @db.Uuid
   userId       String?   @map("user_id") @db.Uuid
+  siteId       String?   @map("site_id") @db.Uuid
   originalName String    @map("original_name")
   fileName     String    @map("file_name")
   mimeType     String    @map("mime_type")
@@ -25,6 +26,7 @@ model FileRecord {
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
   @@index([userId, isPublic])
+  @@index([siteId, isPublic])
   @@index([folder, isPublic])
   @@index([isConfirmed, createdAt])
   @@index([deletedAt])

@@ -1,17 +1,16 @@
 import { Router } from "express";
 import { FileController } from "./file.controller";
-import {
-  verifyJwtLocally,
-  optionalVerifyJwtLocally,
-} from "../../middlewares/verify-jwt-locally.middleware";
+import { verifyJwtLocally } from "../../middlewares/verify-jwt-locally.middleware";
 import {
   requirePermission,
   requireAnyPermission,
+  requireRole,
 } from "../../middlewares/permission.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import { uploadImageMiddleware } from "../../middlewares/upload.middleware";
 import { sharpRateLimitMiddleware } from "../../middlewares/rate-limit.middleware";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
+import { ROLES } from "../../common/constants/role.constant";
 import {
   fileIdParamSchema,
   requestUploadUrlSchema,
@@ -47,10 +46,11 @@ router.post(
   controller.uploadImage,
 );
 
-// 3. Quét dọn tệp tin rác / mồ côi (chỉ Quản trị viên có quyền FILE_MANAGE)
+// 3. Quét dọn tệp tin rác / mồ côi (chỉ Quản trị viên toàn hệ thống có role ADMIN và quyền FILE_MANAGE)
 router.post(
   "/cleanup",
   verifyJwtLocally,
+  requireRole(ROLES.ADMIN),
   requirePermission(PERMISSIONS.FILE_MANAGE),
   validate(cleanupFilesSchema, "body"),
   controller.cleanupOrphanFiles,
@@ -66,27 +66,30 @@ router.post(
   controller.confirmUpload,
 );
 
-// 5. Danh sách tệp tin (public files hoặc tệp của user)
+// 5. Danh sách tệp tin (yêu cầu đăng nhập và có quyền FILE_READ hoặc FILE_MANAGE - MED-P0-01)
 router.get(
   "/",
-  optionalVerifyJwtLocally,
+  verifyJwtLocally,
+  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(listFilesSchema, "query"),
   controller.findAll,
 );
 
-// 6. Lấy chi tiết thông tin tệp
+// 6. Lấy chi tiết thông tin tệp (yêu cầu đăng nhập và có quyền FILE_READ hoặc FILE_MANAGE - MED-P0-01)
 router.get(
   "/:id",
-  optionalVerifyJwtLocally,
+  verifyJwtLocally,
+  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.findById,
 );
 
-// 7. Biến đổi ảnh on-the-fly qua Sharp (Read-only GET - RFC 7231 Safe & Idempotent - SEC-35: sharpRateLimitMiddleware)
+// 7. Biến đổi ảnh on-the-fly qua Sharp (Read-only GET - RFC 7231 Safe & Idempotent - SEC-35 & MED-P0-01)
 router.get(
   "/:id/transform",
   sharpRateLimitMiddleware,
-  optionalVerifyJwtLocally,
+  verifyJwtLocally,
+  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   validate(imageTransformQuerySchema, "query"),
   controller.transformImage,
@@ -103,18 +106,20 @@ router.post(
   controller.transformImage,
 );
 
-// 9. Xin presigned download URL (dành cho file private)
+// 9. Xin presigned download URL (yêu cầu đăng nhập và có quyền FILE_READ hoặc FILE_MANAGE - MED-P0-01)
 router.get(
   "/:id/download-url",
-  optionalVerifyJwtLocally,
+  verifyJwtLocally,
+  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.getDownloadUrl,
 );
 
-// 10. Direct download (302 redirect trực tiếp tới signed URL)
+// 10. Direct download (302 redirect trực tiếp tới signed URL - MED-P0-01)
 router.get(
   "/:id/download",
-  optionalVerifyJwtLocally,
+  verifyJwtLocally,
+  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.downloadDirect,
 );

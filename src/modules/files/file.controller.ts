@@ -29,6 +29,7 @@ export class FileController {
           userAgent: req.headers["user-agent"],
         },
         req.user?.role,
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.status(201).json({
@@ -51,6 +52,7 @@ export class FileController {
         req.user?.permissions,
         { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
         req.user?.role,
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.json({
@@ -71,6 +73,7 @@ export class FileController {
         req.user?.permissions,
         req.user?.role,
         { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.json({
@@ -90,6 +93,7 @@ export class FileController {
         req.user?.permissions,
         req.user?.role,
         { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.json({
@@ -109,6 +113,7 @@ export class FileController {
         req.user?.permissions,
         req.user?.role,
         { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.redirect(302, result.downloadUrl);
@@ -129,6 +134,7 @@ export class FileController {
         req.user?.id,
         req.user?.permissions,
         req.user?.role,
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.json({
@@ -148,6 +154,7 @@ export class FileController {
         req.user?.permissions,
         { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
         req.user?.role,
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.json({
@@ -182,6 +189,7 @@ export class FileController {
         req.user?.permissions,
         { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
         req.user?.role,
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       res.status(201).json({
@@ -214,6 +222,7 @@ export class FileController {
         req.user?.permissions,
         req.user?.role,
         { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
+        { siteId: req.user?.siteId, siteIds: req.user?.siteIds },
       );
 
       // Nếu trả về buffer binary trực tiếp

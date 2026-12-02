@@ -62,6 +62,7 @@ export const requestUploadUrlSchema = z.object({
     .max(50, "Tên thư mục tối đa 50 ký tự")
     .optional()
     .default("general"),
+  siteId: z.string().uuid("Site ID phải là UUID").optional(),
   isPublic: z.boolean().optional().default(false),
   metadata: z
     .record(z.union([z.string().max(500), z.number(), z.boolean()]))
@@ -77,6 +78,7 @@ export const confirmUploadSchema = z.object({
 
 export const listFilesSchema = z.object({
   folder: z.string().optional(),
+  siteId: z.string().uuid("Site ID phải là UUID").optional(),
   isPublic: z
     .enum(["true", "false"])
     .transform((v) => v === "true")
@@ -172,6 +174,7 @@ export const directImageUploadSchema = z.object({
     .max(50)
     .optional()
     .default(MEDIA_FOLDER.IMAGES),
+  siteId: z.string().uuid("Site ID phải là UUID").optional(),
   isPublic: z
     .enum(["true", "false"])
     .transform((v) => v === "true")

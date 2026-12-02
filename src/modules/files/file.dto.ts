@@ -3,6 +3,7 @@ export interface RequestUploadUrlDto {
   mimeType: string;
   size?: number;
   folder?: string;
+  siteId?: string;
   isPublic?: boolean;
   metadata?: Record<string, unknown>;
 }
@@ -21,6 +22,7 @@ export interface ConfirmUploadDto {
 
 export interface FileQueryDto {
   folder?: string;
+  siteId?: string;
   isPublic?: boolean;
   mimeType?: string;
   search?: string;
@@ -34,6 +36,7 @@ export interface FileQueryDto {
 export interface FileResponseDto {
   id: string;
   userId: string | null;
+  siteId?: string | null;
   originalName: string;
   fileName: string;
   mimeType: string;
@@ -69,6 +72,7 @@ export interface ImageTransformDto {
 
 export interface DirectImageUploadDto {
   folder?: string;
+  siteId?: string;
   isPublic?: boolean;
   width?: number;
   height?: number;

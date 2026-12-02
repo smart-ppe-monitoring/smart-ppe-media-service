@@ -44,6 +44,11 @@ import {
   MEDIA_LIMITS,
 } from "../../common/constants/media.constant";
 
+export interface FileSiteContext {
+  siteId?: string | null;
+  siteIds?: string[];
+}
+
 export class FileService {
   private readonly repository: FileRepository;
   private readonly r2Service: R2Service;
@@ -60,6 +65,88 @@ export class FileService {
     this.r2Service = r2Service || new R2Service();
     this.eventBus = eventBusService || eventBus;
     this.imageProcessor = imageProcessor || imageProcessingService;
+  }
+
+  private isGlobalAdmin(role?: string): boolean {
+    return role === ROLES.ADMIN || role === "ADMIN";
+  }
+
+  private getAllowedSiteIds(siteContext?: FileSiteContext): string[] {
+    if (!siteContext) return [];
+    const set = new Set<string>();
+    if (Array.isArray(siteContext.siteIds)) {
+      for (const sid of siteContext.siteIds) {
+        if (sid) set.add(sid);
+      }
+    }
+    if (siteContext.siteId) {
+      set.add(siteContext.siteId);
+    }
+    return Array.from(set);
+  }
+
+  private assertRequestedSiteAllowed(
+    requestedSiteId: string | undefined,
+    role?: string,
+    siteContext?: FileSiteContext,
+  ): void {
+    if (!requestedSiteId || this.isGlobalAdmin(role) || siteContext === undefined) {
+      return;
+    }
+    const allowedSiteIds = this.getAllowedSiteIds(siteContext);
+    if (!allowedSiteIds.includes(requestedSiteId)) {
+      throw new AppError(
+        "Bạn không có quyền truy cập hoặc tải tệp cho công trường này",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+  }
+
+  /**
+   * MED-P0-01: Phân quyền FILE_MANAGE theo phạm vi công trường.
+   * - ADMIN (hoặc legacy call không truyền role/siteContext chỉ có FILE_MANAGE ở unit test cũ? Không: fail-closed nếu khác ADMIN).
+   * - Non-Admin có FILE_MANAGE (ví dụ SAFETY_MANAGER) chỉ được quản lý tệp thuộc siteId nằm trong siteContext.siteIds/siteId.
+   */
+  private hasScopedFileManage(
+    fileSiteId: string | null | undefined,
+    role?: string,
+    effectivePerms: string[] = [],
+    siteContext?: FileSiteContext,
+  ): boolean {
+    if (this.isGlobalAdmin(role)) {
+      return true;
+    }
+    if (!effectivePerms.includes(PERMISSIONS.FILE_MANAGE)) {
+      return false;
+    }
+    if (!fileSiteId) {
+      return false;
+    }
+    const allowedSiteIds = this.getAllowedSiteIds(siteContext);
+    return allowedSiteIds.includes(fileSiteId);
+  }
+
+  private assertReadPermission(
+    userId?: string,
+    permissions?: string[],
+    role?: string,
+  ): void {
+    if (!userId || this.isGlobalAdmin(role)) {
+      return;
+    }
+    if (
+      Array.isArray(permissions) &&
+      permissions.length > 0 &&
+      !permissions.includes(PERMISSIONS.FILE_READ) &&
+      !permissions.includes(PERMISSIONS.FILE_MANAGE)
+    ) {
+      throw new AppError(
+        "Bạn không có quyền đọc tệp tin",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
   }
 
   private async resolveEffectivePermissions(
@@ -140,6 +227,7 @@ export class FileService {
     permissions?: string[],
     metadata?: { ipAddress?: string; userAgent?: string },
     role?: string,
+    siteContext?: FileSiteContext,
   ): Promise<UploadUrlResponseDto> {
     // Kiểm tra quyền FILE_UPLOAD nếu là người dùng đã đăng nhập (SEC-30: hỗ trợ vai trò ADMIN)
     if (userId) {
@@ -161,6 +249,13 @@ export class FileService {
         );
       }
     }
+
+    this.assertRequestedSiteAllowed(data.siteId, role, siteContext);
+    const resolvedSiteId =
+      data.siteId ??
+      siteContext?.siteId ??
+      (siteContext?.siteIds?.length === 1 ? siteContext.siteIds[0] : null) ??
+      null;
 
     // 1. Kiểm tra giới hạn dung lượng động
     const maxFileSizeMb = 100;
@@ -208,6 +303,7 @@ export class FileService {
 
     const fileRecord = await this.repository.create({
       userId,
+      siteId: resolvedSiteId,
       originalName: data.fileName,
       fileName: sanitizedName,
       mimeType: data.mimeType,
@@ -278,6 +374,7 @@ export class FileService {
     permissions?: string[],
     metadata?: { ipAddress?: string; userAgent?: string },
     role?: string,
+    siteContext?: FileSiteContext,
   ): Promise<FileResponseDto> {
     const file = await this.repository.findById(id);
     if (!file) {
@@ -297,14 +394,16 @@ export class FileService {
       permissions,
       role,
     );
-    const canManageAll =
-      role === ROLES.ADMIN ||
-      role === "ADMIN" ||
-      userPermissions.includes(PERMISSIONS.FILE_MANAGE);
-    // CRIT-01 Fix: File anonymous (userId === null) không được tự động match với caller; chỉ admin (FILE_MANAGE) mới có thể xác nhận
+    const canManageInScope = this.hasScopedFileManage(
+      file.siteId,
+      role,
+      userPermissions,
+      siteContext,
+    );
+    // CRIT-01 Fix: File anonymous (userId === null) không được tự động match với caller; chỉ admin hoặc manager đúng site mới có thể xác nhận
     const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-    if (!isOwner && !canManageAll) {
+    if (!isOwner && !canManageInScope) {
       throw new AppError(
         "Bạn không có quyền xác nhận tệp này",
         403,
@@ -365,7 +464,10 @@ export class FileService {
     permissions?: string[],
     role?: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    siteContext?: FileSiteContext,
   ): Promise<FileResponseDto> {
+    this.assertReadPermission(userId, permissions, role);
+
     const file = await this.repository.findById(id);
     if (!file) {
       throw new AppError("Tệp không tồn tại", 404, ERROR_CODE.FILE_NOT_FOUND);
@@ -387,13 +489,15 @@ export class FileService {
         permissions,
         role,
       );
-      const canManageAll =
-        role === ROLES.ADMIN ||
-        role === "ADMIN" ||
-        userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+      const canManageInScope = this.hasScopedFileManage(
+        file.siteId,
+        role,
+        userPermissions,
+        siteContext,
+      );
       const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageAll) {
+      if (!isOwner && !canManageInScope) {
         throw new AppError(
           "Tệp chưa được xác nhận hoàn tất tải lên",
           400,
@@ -416,13 +520,15 @@ export class FileService {
         permissions,
         role,
       );
-      const canManageAll =
-        role === ROLES.ADMIN ||
-        role === "ADMIN" ||
-        userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+      const canManageInScope = this.hasScopedFileManage(
+        file.siteId,
+        role,
+        userPermissions,
+        siteContext,
+      );
       const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageAll) {
+      if (!isOwner && !canManageInScope) {
         throw new AppError(
           "Bạn không có quyền truy cập tệp riêng tư này",
           403,
@@ -463,7 +569,10 @@ export class FileService {
     permissions?: string[],
     role?: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    siteContext?: FileSiteContext,
   ): Promise<DownloadUrlResponseDto> {
+    this.assertReadPermission(userId, permissions, role);
+
     const file = await this.repository.findById(id);
     if (!file) {
       throw new AppError("Tệp không tồn tại", 404, ERROR_CODE.FILE_NOT_FOUND);
@@ -491,13 +600,15 @@ export class FileService {
         permissions,
         role,
       );
-      const canManageAll =
-        role === ROLES.ADMIN ||
-        role === "ADMIN" ||
-        userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+      const canManageInScope = this.hasScopedFileManage(
+        file.siteId,
+        role,
+        userPermissions,
+        siteContext,
+      );
       const isOwner = file.userId === userId;
 
-      if (!isOwner && !canManageAll) {
+      if (!isOwner && !canManageInScope) {
         throw new AppError(
           "Bạn không có quyền tải tệp riêng tư này",
           403,
@@ -543,21 +654,36 @@ export class FileService {
     userId?: string,
     permissions?: string[],
     role?: string,
+    siteContext?: FileSiteContext,
   ) {
+    this.assertReadPermission(userId, permissions, role);
+    this.assertRequestedSiteAllowed(query.siteId, role, siteContext);
+
     const userPermissions = await this.resolveEffectivePermissions(
       userId,
       permissions,
       role,
     );
-    const canManageAll =
-      role === ROLES.ADMIN ||
-      role === "ADMIN" ||
-      userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+    const canManageAll = this.isGlobalAdmin(role);
+    const allowedSiteIds =
+      !canManageAll && userPermissions.includes(PERMISSIONS.FILE_MANAGE)
+        ? this.getAllowedSiteIds(siteContext)
+        : undefined;
 
     const result =
       query.search?.trim() && typeof this.repository.searchFts === "function"
-        ? await this.repository.searchFts(query, userId, canManageAll)
-        : await this.repository.findAll(query, userId, canManageAll);
+        ? await this.repository.searchFts(
+            query,
+            userId,
+            canManageAll,
+            allowedSiteIds,
+          )
+        : await this.repository.findAll(
+            query,
+            userId,
+            canManageAll,
+            allowedSiteIds,
+          );
 
     const mappedData = result.data.map((file) => ({
       ...file,
@@ -578,6 +704,7 @@ export class FileService {
     permissions?: string[],
     metadata?: { ipAddress?: string; userAgent?: string },
     role?: string,
+    siteContext?: FileSiteContext,
   ): Promise<void> {
     const file = await this.repository.findById(id);
     if (!file) {
@@ -589,17 +716,19 @@ export class FileService {
       permissions,
       role,
     );
-    const canManageAll =
-      role === ROLES.ADMIN ||
-      role === "ADMIN" ||
-      userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+    const canManageInScope = this.hasScopedFileManage(
+      file.siteId,
+      role,
+      userPermissions,
+      siteContext,
+    );
     // SEC-20: Do not treat null actor and null uploader as matching. Explicitly require both IDs to match.
     const isOwner = Boolean(userId && file.userId && file.userId === userId);
     const hasDeletePermission = userPermissions.includes(
       PERMISSIONS.FILE_DELETE,
     );
 
-    if (!canManageAll && (!isOwner || !hasDeletePermission)) {
+    if (!canManageInScope && (!isOwner || !hasDeletePermission)) {
       throw new AppError(
         "Bạn không có quyền xóa tệp này",
         403,
@@ -655,6 +784,7 @@ export class FileService {
     permissions?: string[],
     context?: { ipAddress?: string; userAgent?: string },
     role?: string,
+    siteContext?: FileSiteContext,
   ): Promise<FileResponseDto> {
     const effectivePerms = await this.resolveEffectivePermissions(
       userId,
@@ -674,6 +804,13 @@ export class FileService {
         ERROR_CODE.FORBIDDEN,
       );
     }
+
+    this.assertRequestedSiteAllowed(options.siteId, role, siteContext);
+    const resolvedSiteId =
+      options.siteId ??
+      siteContext?.siteId ??
+      (siteContext?.siteIds?.length === 1 ? siteContext.siteIds[0] : null) ??
+      null;
 
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new AppError(
@@ -718,6 +855,7 @@ export class FileService {
     try {
       record = await this.repository.createDirectFile({
         userId: userId || null,
+        siteId: resolvedSiteId,
         originalName: file.originalname,
         fileName: finalFileName,
         mimeType: processed.info.mimeType,
@@ -796,6 +934,7 @@ export class FileService {
     permissions?: string[],
     role?: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    siteContext?: FileSiteContext,
   ): Promise<
     | {
         buffer: Buffer;
@@ -810,6 +949,10 @@ export class FileService {
       }
     | FileResponseDto
   > {
+    if (!options.saveAsNew) {
+      this.assertReadPermission(userId, permissions, role);
+    }
+
     const file = await this.repository.findById(id);
     if (!file) {
       throw new AppError("Không tìm thấy tệp tin", 404, ERROR_CODE.NOT_FOUND);
@@ -829,13 +972,15 @@ export class FileService {
       permissions,
       role,
     );
-    const canManageAll =
-      role === ROLES.ADMIN ||
-      role === "ADMIN" ||
-      effectivePerms.includes(PERMISSIONS.FILE_MANAGE);
+    const canManageInScope = this.hasScopedFileManage(
+      file.siteId,
+      role,
+      effectivePerms,
+      siteContext,
+    );
     const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-    if (!file.isPublic && !isOwner && !canManageAll) {
+    if (!file.isPublic && !isOwner && !canManageInScope) {
       if (!userId) {
         throw new AppError(
           "Vui lòng đăng nhập để truy cập tệp tin",
@@ -894,11 +1039,10 @@ export class FileService {
       }
 
       const canUpload =
-        canManageAll ||
+        canManageInScope ||
         role === ROLES.ADMIN ||
         role === "ADMIN" ||
-        effectivePerms.includes(PERMISSIONS.FILE_UPLOAD) ||
-        effectivePerms.includes(PERMISSIONS.FILE_MANAGE);
+        effectivePerms.includes(PERMISSIONS.FILE_UPLOAD);
       if (!canUpload) {
         throw new AppError(
           "Bạn không có quyền lưu tệp tin mới",
@@ -921,6 +1065,7 @@ export class FileService {
       try {
         record = await this.repository.createDirectFile({
           userId,
+          siteId: file.siteId ?? null,
           originalName: `transformed_${file.originalName}`,
           fileName: newFileName,
           mimeType: processed.info.mimeType,

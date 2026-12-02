@@ -11,6 +11,7 @@ import { isUuid } from "../../common/helpers/uuid.helper";
 const fileSelect = {
   id: true,
   userId: true,
+  siteId: true,
   originalName: true,
   fileName: true,
   mimeType: true,
@@ -40,6 +41,7 @@ export class FileRepository {
 
   async create(data: {
     userId?: string | null;
+    siteId?: string | null;
     originalName: string;
     fileName: string;
     mimeType: string;
@@ -52,6 +54,7 @@ export class FileRepository {
     const record = await this.db.fileRecord.create({
       data: {
         userId: data.userId,
+        siteId: data.siteId ?? null,
         originalName: data.originalName,
         fileName: data.fileName,
         mimeType: data.mimeType,
@@ -99,9 +102,11 @@ export class FileRepository {
     query: FileQueryDto = {},
     currentUserId?: string,
     canManageAll = false,
+    allowedSiteIds?: string[],
   ) {
     const {
       folder,
+      siteId,
       isPublic,
       mimeType,
       search,
@@ -115,6 +120,17 @@ export class FileRepository {
     let userFilter: Prisma.FileRecordWhereInput = {};
     if (canManageAll) {
       if (userId) userFilter = { userId };
+    } else if (Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0) {
+      const orClauses: Prisma.FileRecordWhereInput[] = [
+        { isPublic: true },
+        { siteId: { in: allowedSiteIds } },
+      ];
+      if (currentUserId) {
+        orClauses.unshift({ userId: currentUserId });
+      }
+      userFilter = userId
+        ? { AND: [{ OR: orClauses }, { userId }] }
+        : { OR: orClauses };
     } else {
       userFilter = currentUserId
         ? { OR: [{ userId: currentUserId }, { isPublic: true }] }
@@ -126,6 +142,9 @@ export class FileRepository {
       userFilter,
     ];
 
+    if (siteId) {
+      conditions.push({ siteId });
+    }
     if (folder) {
       conditions.push({ folder });
     }
@@ -193,15 +212,16 @@ export class FileRepository {
     query: FileQueryDto,
     currentUserId?: string,
     canManageAll?: boolean,
+    allowedSiteIds?: string[],
   ) {
     const search = query.search?.trim();
     if (!search) {
-      return this.findAll(query, currentUserId, canManageAll);
+      return this.findAll(query, currentUserId, canManageAll, allowedSiteIds);
     }
 
     const tsQuery = buildTsQuery(search, "prefix");
     if (!tsQuery) {
-      return this.findAll(query, currentUserId, canManageAll);
+      return this.findAll(query, currentUserId, canManageAll, allowedSiteIds);
     }
 
     const {
@@ -218,19 +238,48 @@ export class FileRepository {
     ];
 
     if (!canManageAll) {
+      const validAllowedSites = (allowedSiteIds || []).filter((sid) =>
+        isUuid(sid),
+      );
       // SEC-42: Validate UUID format to prevent PostgreSQL 22P02 syntax cast crashes on non-UUID subjects
       if (currentUserId && isUuid(currentUserId)) {
+        if (validAllowedSites.length > 0) {
+          whereConditions.push(
+            Prisma.sql`(f.is_public = true OR f.user_id = ${currentUserId}::uuid OR f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))}))`,
+          );
+        } else {
+          whereConditions.push(
+            Prisma.sql`(f.is_public = true OR f.user_id = ${currentUserId}::uuid)`,
+          );
+        }
+      } else if (validAllowedSites.length > 0) {
         whereConditions.push(
-          Prisma.sql`(f.is_public = true OR f.user_id = ${currentUserId}::uuid)`,
+          Prisma.sql`(f.is_public = true OR f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))}))`,
         );
       } else {
         whereConditions.push(Prisma.sql`f.is_public = true`);
+      }
+
+      if (query.userId && Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0) {
+        if (isUuid(query.userId)) {
+          whereConditions.push(Prisma.sql`f.user_id = ${query.userId}::uuid`);
+        } else {
+          whereConditions.push(Prisma.sql`1 = 0`);
+        }
       }
     } else if (query.userId) {
       if (isUuid(query.userId)) {
         whereConditions.push(Prisma.sql`f.user_id = ${query.userId}::uuid`);
       } else {
         // query.userId is non-UUID: return 0 results safely without throwing 22P02 exception
+        whereConditions.push(Prisma.sql`1 = 0`);
+      }
+    }
+
+    if (query.siteId) {
+      if (isUuid(query.siteId)) {
+        whereConditions.push(Prisma.sql`f.site_id = ${query.siteId}::uuid`);
+      } else {
         whereConditions.push(Prisma.sql`1 = 0`);
       }
     }
@@ -259,6 +308,7 @@ export class FileRepository {
           Array<{
             id: string;
             user_id: string | null;
+            site_id: string | null;
             original_name: string;
             file_name: string;
             mime_type: string;
@@ -274,7 +324,7 @@ export class FileRepository {
           }>
         >`
           SELECT
-            f.id, f.user_id, f.original_name, f.file_name, f.mime_type,
+            f.id, f.user_id, f.site_id, f.original_name, f.file_name, f.mime_type,
             f.size, f.bucket_key, f.folder, f.is_public, f.is_confirmed,
             f.metadata, f.created_at, f.updated_at,
             ts_rank(${FILE_RECORDS_FTS_VECTOR_EXPR}, to_tsquery('simple', ${tsQuery})) as rank
@@ -295,6 +345,7 @@ export class FileRepository {
       const data = rawFiles.map((f) => ({
         id: f.id,
         userId: f.user_id,
+        siteId: f.site_id ?? null,
         originalName: f.original_name,
         fileName: f.file_name,
         mimeType: f.mime_type,
@@ -319,7 +370,7 @@ export class FileRepository {
       console.warn(
         `[FileRepository] Full-Text Search query failed (${err?.code || err?.message}), falling back to standard findAll.`,
       );
-      return this.findAll(query, currentUserId, canManageAll);
+      return this.findAll(query, currentUserId, canManageAll, allowedSiteIds);
     }
   }
 
@@ -372,6 +423,7 @@ export class FileRepository {
 
   async createDirectFile(data: {
     userId?: string | null;
+    siteId?: string | null;
     originalName: string;
     fileName: string;
     mimeType: string;
@@ -384,6 +436,7 @@ export class FileRepository {
     const record = await this.db.fileRecord.create({
       data: {
         userId: data.userId,
+        siteId: data.siteId ?? null,
         originalName: data.originalName,
         fileName: data.fileName,
         mimeType: data.mimeType,

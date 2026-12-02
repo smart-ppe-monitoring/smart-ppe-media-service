@@ -39,6 +39,7 @@ export function resolveSatellitePermissions(req: Request): Set<string> {
       PERMISSIONS.NOTIFICATION_CREATE,
       PERMISSIONS.FILE_READ,
       PERMISSIONS.FILE_UPLOAD,
+      // MED-P0-01: SAFETY_MANAGER chỉ quản lý tệp trong phạm vi công trường (siteId/siteIds) được FileService kiểm tra
       PERMISSIONS.FILE_MANAGE,
     ]);
   } else if (req.user.role === ROLES.SAFETY_OFFICER || req.user.role === "SAFETY_OFFICER") {
@@ -128,6 +129,30 @@ export function requireAnyPermission(...permissions: string[]) {
 
       const hasAny = permissions.some((perm) => userPermissions.has(perm));
       if (!hasAny) {
+        return next(
+          new AppError(
+            "Bạn không có quyền thực hiện hành động này",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          ),
+        );
+      }
+
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+export function requireRole(...roles: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    try {
+      if (!req.user) {
+        return next(new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED));
+      }
+
+      if (!roles.includes(req.user.role)) {
         return next(
           new AppError(
             "Bạn không có quyền thực hiện hành động này",
