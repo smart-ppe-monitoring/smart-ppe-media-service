@@ -1,5 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client-media";
 import { prisma } from "../../database/prisma.client";
+import { AppError } from "../../common/errors/app-error";
+import { ERROR_CODE } from "../../common/errors/error-code";
 import { FileQueryDto } from "./file.dto";
 import {
   calculatePaginationSkip,
@@ -102,15 +104,26 @@ export class FileRepository {
   }
 
   async confirmUpload(id: string, size?: number | bigint) {
-    const updated = await this.db.fileRecord.update({
-      where: { id },
-      data: {
-        isConfirmed: true,
-        ...(size !== undefined ? { size: BigInt(size) } : {}),
-      },
-      select: fileSelect,
-    });
-    return { ...updated, size: Number(updated.size) };
+    try {
+      const updated = await this.db.fileRecord.update({
+        where: { id, isConfirmed: false, deletedAt: null },
+        data: {
+          isConfirmed: true,
+          ...(size !== undefined ? { size: BigInt(size) } : {}),
+        },
+        select: fileSelect,
+      });
+      return { ...updated, size: Number(updated.size) };
+    } catch (err: any) {
+      if (err?.code === "P2025") {
+        throw new AppError(
+          "Tệp tin đã được xác nhận trước đó hoặc đã bị xóa",
+          409,
+          ERROR_CODE.IDEMPOTENCY_CONFLICT,
+        );
+      }
+      throw err;
+    }
   }
 
   async findAll(
@@ -405,13 +418,25 @@ export class FileRepository {
   }
 
   async delete(id: string) {
-    return this.db.fileRecord.update({
-      where: { id },
-      data: {
-        deletedAt: new Date(),
-      },
-      select: fileSelect,
-    });
+    try {
+      const deleted = await this.db.fileRecord.update({
+        where: { id, deletedAt: null },
+        data: {
+          deletedAt: new Date(),
+        },
+        select: fileSelect,
+      });
+      return { ...deleted, size: Number(deleted.size) };
+    } catch (err: any) {
+      if (err?.code === "P2025") {
+        throw new AppError(
+          "Tệp tin không tồn tại hoặc đã bị xóa trước đó",
+          404,
+          ERROR_CODE.FILE_NOT_FOUND,
+        );
+      }
+      throw err;
+    }
   }
 
   createAuditLog(data: {
@@ -471,8 +496,11 @@ export class FileRepository {
     return this.db.fileRecord.findMany({
       where: {
         isConfirmed: false,
-        createdAt: { lt: cutoff },
-        deletedAt: null,
+        OR: [
+          { deletedAt: null, createdAt: { lt: cutoff } },
+          // Các bản ghi chưa xác nhận đã đánh dấu cleanup pending trước đó nhưng R2 lỗi: retry ở lần chạy kế tiếp thay vì kẹt 30 ngày
+          { deletedAt: { not: null } },
+        ],
       },
       take: limit,
       select: {
@@ -486,6 +514,7 @@ export class FileRepository {
   findSoftDeletedOlderThan(cutoff: Date, limit = 100) {
     return this.db.fileRecord.findMany({
       where: {
+        isConfirmed: true,
         deletedAt: { not: null, lt: cutoff },
       },
       take: limit,
