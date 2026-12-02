@@ -20,14 +20,14 @@ export type FeatureFlagKey = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS];
 export const DEFAULT_SYSTEM_CONFIGS = [
   {
     key: "app.name",
-    value: "Backend Template Platform",
+    value: "Smart PPE Monitoring",
     description: "Tên ứng dụng hiển thị công khai",
     category: SYSTEM_CONFIG_CATEGORY.GENERAL,
     isPublic: true,
   },
   {
     key: "app.support_email",
-    value: "support@example.com",
+    value: "support@smartppe.vn",
     description: "Email liên hệ hỗ trợ khách hàng",
     category: SYSTEM_CONFIG_CATEGORY.GENERAL,
     isPublic: true,

@@ -492,10 +492,3 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
  * Middleware chuẩn mặc định cho Decentralized Local Verification
  */
 export const verifyJwtLocally = createVerifyJwtLocally();
-
-/**
- * Middleware tùy chọn (Optional Auth)
- */
-export const optionalVerifyJwtLocally = createVerifyJwtLocally({
-  optional: true,
-});

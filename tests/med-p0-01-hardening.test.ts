@@ -185,7 +185,7 @@ describe("MED-P0-01 Security Hardening: Multi-Site File Scoping & Read RBAC", ()
     let permErr: any = null;
     readGuard(
       {
-        user: { id: "u-1", role: ROLES.OPERATOR, permissions: [] },
+        user: { id: "u-1", role: ROLES.SAFETY_OFFICER, permissions: [] },
         apiKey: { id: "k-1", name: "Upload Only", prefix: "ak_", permissions: [PERMISSIONS.FILE_UPLOAD] },
       } as any,
       {} as any,

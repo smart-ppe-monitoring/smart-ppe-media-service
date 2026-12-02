@@ -78,7 +78,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
 
       const req: any = {
         originalUrl: "/api/v1/files/upload",
-        user: { role: ROLES.OPERATOR, permissions: [] },
+        user: { role: ROLES.SAFETY_OFFICER, permissions: [] },
       };
       const res: any = {};
       let passedError: any = null;
@@ -109,7 +109,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
         let nextError: any = null;
         const req: any = {
           originalUrl: url,
-          user: { role: ROLES.OPERATOR },
+          user: { role: ROLES.SAFETY_OFFICER },
         };
         const res: any = {};
 
@@ -141,7 +141,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
       let bypassNext = false;
       const bypassReq: any = {
         originalUrl: "/api/v1/files/config",
-        user: { role: ROLES.OPERATOR, permissions: ["MAINTENANCE_BYPASS"] },
+        user: { role: ROLES.SAFETY_OFFICER, permissions: ["MAINTENANCE_BYPASS"] },
       };
       await middleware(bypassReq, {} as any, (err?: any) => {
         if (!err) bypassNext = true;
@@ -156,7 +156,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
       let nextError: any = null;
       const req: any = {
         originalUrl: "/api/v1/files/upload",
-        user: { role: ROLES.OPERATOR },
+        user: { role: ROLES.SAFETY_OFFICER },
       };
 
       await middleware(req, {} as any, (err?: any) => {
@@ -1392,7 +1392,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
         "unconf-file-3",
         "owner-user-1",
         [],
-        ROLES.OPERATOR,
+        ROLES.SAFETY_OFFICER,
       );
 
       assert.strictEqual(result.id, "unconf-file-3");
@@ -1467,7 +1467,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
         "user-1",
         [PERMISSIONS.FILE_UPLOAD],
         undefined,
-        ROLES.OPERATOR,
+        ROLES.SAFETY_OFFICER,
       );
 
       assert.ok(publishedPayload);
@@ -1609,7 +1609,7 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
             "user-1",
             [PERMISSIONS.FILE_UPLOAD],
             undefined,
-            ROLES.OPERATOR,
+            ROLES.SAFETY_OFFICER,
           );
         },
         {

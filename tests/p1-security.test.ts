@@ -1971,7 +1971,7 @@ describe("P1 Security Vulnerabilities Patch Verification (SEC-05 - SEC-61)", { c
         { saveAsNew: true, width: 300, height: 300 },
         "u1",
         [PERMISSIONS.FILE_UPLOAD],
-        ROLES.OPERATOR,
+        ROLES.SAFETY_OFFICER,
       );
 
       assert.strictEqual(auditLogCreated, true, "createAuditLog must be called when saveAsNew=true");
