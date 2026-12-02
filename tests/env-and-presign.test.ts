@@ -11,6 +11,7 @@ describe("GRP-P0-01 & GRP-P0-02: Media production env & MinIO public presignClie
         "postgresql://ppe_media_user:pass@ppe-postgres:5432/ppe_media_db",
       CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",
       AUTH_JWKS_URL: "http://identity-service:9999/.well-known/jwks.json",
+      GATEWAY_INTERNAL_SECRET: "g".repeat(32),
     });
 
     assert.equal(parsed.success, true);

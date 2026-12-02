@@ -258,17 +258,20 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      if (
-        typeof env.GATEWAY_INTERNAL_SECRET === "string" &&
-        env.GATEWAY_INTERNAL_SECRET.trim().length > 0
-      ) {
-        return env.GATEWAY_INTERNAL_SECRET.length >= 32;
-      }
-      return true;
+      const secret =
+        typeof env.GATEWAY_INTERNAL_SECRET === "string"
+          ? env.GATEWAY_INTERNAL_SECRET.trim()
+          : "";
+      const lower = secret.toLowerCase();
+      return (
+        secret.length >= 32 &&
+        !lower.includes("change_me") &&
+        !lower.includes("change_in_production")
+      );
     },
     {
       message:
-        "GATEWAY_INTERNAL_SECRET phải có độ dài tối thiểu 32 ký tự khi được cấu hình trong môi trường production",
+        "GATEWAY_INTERNAL_SECRET bắt buộc phải được cấu hình (>= 32 ký tự và không dùng giá trị mẫu) trong môi trường production",
       path: ["GATEWAY_INTERNAL_SECRET"],
     },
   );

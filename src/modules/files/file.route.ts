@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { FileController } from "./file.controller";
 import { verifyJwtLocally } from "../../middlewares/verify-jwt-locally.middleware";
+import { maintenanceGuard } from "../../middlewares/maintenance.middleware";
 import {
   requirePermission,
   requireAnyPermission,
@@ -30,6 +31,7 @@ const controller = new FileController();
 router.post(
   "/upload-url",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_UPLOAD, PERMISSIONS.FILE_MANAGE),
   validate(requestUploadUrlSchema),
   controller.requestUploadUrl,
@@ -40,6 +42,7 @@ router.post(
   "/upload-image",
   sharpRateLimitMiddleware,
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_UPLOAD, PERMISSIONS.FILE_MANAGE),
   uploadImageMiddleware.single("image"),
   validate(directImageUploadSchema, "body"),
@@ -50,6 +53,7 @@ router.post(
 router.post(
   "/cleanup",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireRole(ROLES.ADMIN),
   requirePermission(PERMISSIONS.FILE_MANAGE),
   validate(cleanupFilesSchema, "body"),
@@ -60,6 +64,7 @@ router.post(
 router.post(
   "/:id/confirm",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_UPLOAD, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   validate(confirmUploadSchema),
@@ -70,6 +75,7 @@ router.post(
 router.get(
   "/",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(listFilesSchema, "query"),
   controller.findAll,
@@ -79,6 +85,7 @@ router.get(
 router.get(
   "/:id",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.findById,
@@ -89,6 +96,7 @@ router.get(
   "/:id/transform",
   sharpRateLimitMiddleware,
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   validate(imageTransformQuerySchema, "query"),
@@ -100,6 +108,7 @@ router.post(
   "/:id/transform",
   sharpRateLimitMiddleware,
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_UPLOAD, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   validate(imageTransformBodySchema, "body"),
@@ -110,6 +119,7 @@ router.post(
 router.get(
   "/:id/download-url",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.getDownloadUrl,
@@ -119,6 +129,7 @@ router.get(
 router.get(
   "/:id/download",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.downloadDirect,
@@ -128,6 +139,7 @@ router.get(
 router.delete(
   "/:id",
   verifyJwtLocally,
+  maintenanceGuard(),
   requireAnyPermission(PERMISSIONS.FILE_DELETE, PERMISSIONS.FILE_MANAGE),
   validate(fileIdParamSchema, "params"),
   controller.delete,

@@ -13,7 +13,6 @@ import {
   requestIdMiddleware,
   requireGatewayOrigin,
 } from "./middlewares/request-id.middleware";
-import { maintenanceGuard } from "./middlewares/maintenance.middleware";
 import { envConfig } from "./config/env.config";
 import { buildOpenApiSpec } from "./config/openapi/openapi.registry";
 import { registerFileOpenApi } from "./modules/files/file.openapi";
@@ -123,14 +122,12 @@ mediaApp.use(
   "/api/v1/files",
   requireGatewayOrigin,
   rateLimitMiddleware,
-  maintenanceGuard(),
   fileRoute,
 );
 mediaApp.use(
   "/files",
   requireGatewayOrigin,
   rateLimitMiddleware,
-  maintenanceGuard(),
   fileRoute,
 );
 

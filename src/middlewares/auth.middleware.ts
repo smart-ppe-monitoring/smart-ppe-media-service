@@ -65,11 +65,12 @@ export async function authMiddleware(
       return;
     }
 
-    // 5. Kiểm tra mục đích token (bảo vệ chống token tạm thời / 2FA)
+    // 5. Kiểm tra mục đích token (fail-closed: bắt buộc purpose=ACCESS)
     if (
       payload.purpose === JWT_PURPOSE.TWO_FACTOR ||
       payload.type === "TEMP" ||
-      (payload.purpose && payload.purpose !== JWT_PURPOSE.ACCESS)
+      !payload.purpose ||
+      payload.purpose !== JWT_PURPOSE.ACCESS
     ) {
       next(
         new AppError(

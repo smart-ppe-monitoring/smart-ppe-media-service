@@ -40,7 +40,7 @@ export const NOTIFICATION_CHANNEL = {
   IN_APP: "IN_APP",
   WEB: "WEB",
   EMAIL: "EMAIL",
-  ZALO_ZNS: "ZALO_ZNS",
+  ZALO_BOT: "ZALO_BOT",
   WEBHOOK: "WEBHOOK",
 } as const;
 

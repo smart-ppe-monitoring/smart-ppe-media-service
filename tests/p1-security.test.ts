@@ -1255,6 +1255,7 @@ describe("P1 Security Vulnerabilities Patch Verification (SEC-05 - SEC-61)", { c
           sub: "user-fed-sub-999",
           email: "federated@example.com",
           role: ROLES.SAFETY_OFFICER,
+          purpose: JWT_PURPOSE.ACCESS,
           permissions: [PERMISSIONS.FILE_READ],
         },
         rsaPrivateKey,
