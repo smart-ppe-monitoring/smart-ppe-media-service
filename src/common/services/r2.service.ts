@@ -17,6 +17,8 @@ import { MEDIA_LIMITS } from "../constants/media.constant";
 
 export interface R2ServiceOptions {
   endpoint?: string;
+  publicEndpoint?: string;
+  presignClient?: S3Client;
   bucketName?: string;
   region?: string;
   forcePathStyle?: boolean;
@@ -26,8 +28,10 @@ export interface R2ServiceOptions {
 
 export class R2Service {
   private readonly client: S3Client;
+  private readonly presignClient: S3Client;
   private readonly bucketName: string;
   private readonly endpoint: string;
+  private readonly publicEndpoint: string;
 
   constructor(options?: R2ServiceOptions) {
     // SEC-21: Support S3_ENDPOINT, PPE_MINIO_ENDPOINT, and local MinIO overrides
@@ -86,6 +90,21 @@ export class R2Service {
     }
 
     this.endpoint = endpoint;
+    const isR2Mode = !explicitS3Endpoint && r2AccountId.length > 0;
+    const resolvedPublicEndpoint =
+      options?.publicEndpoint !== undefined
+        ? options.publicEndpoint.trim()
+        : options?.endpoint !== undefined || isR2Mode
+          ? ""
+          : (
+              process.env.S3_PUBLIC_ENDPOINT ||
+              process.env.PPE_MINIO_PUBLIC_ENDPOINT ||
+              process.env.MINIO_PUBLIC_ENDPOINT ||
+              envConfig.s3?.publicEndpoint ||
+              envConfig.minio?.publicEndpoint ||
+              ""
+            ).trim();
+    this.publicEndpoint = resolvedPublicEndpoint;
     this.bucketName =
       options?.bucketName ||
       r2Config.bucketName ||
@@ -94,19 +113,41 @@ export class R2Service {
       envConfig.minio?.bucketEvidences ||
       "smart-ppe-evidence";
 
+    const credentials = {
+      accessKeyId: accessKeyId || "minio_admin",
+      secretAccessKey: secretAccessKey || "minio_admin_secret",
+    };
+
     this.client = new S3Client({
       region,
       endpoint: this.endpoint,
       forcePathStyle,
-      credentials: {
-        accessKeyId: accessKeyId || "minio_admin",
-        secretAccessKey: secretAccessKey || "minio_admin_secret",
-      },
+      credentials,
     });
+
+    if (options?.presignClient) {
+      this.presignClient = options.presignClient;
+    } else if (
+      this.publicEndpoint &&
+      this.publicEndpoint !== this.endpoint
+    ) {
+      this.presignClient = new S3Client({
+        region,
+        endpoint: this.publicEndpoint,
+        forcePathStyle,
+        credentials,
+      });
+    } else {
+      this.presignClient = this.client;
+    }
   }
 
   getEndpoint(): string {
     return this.endpoint;
+  }
+
+  getPublicEndpoint(): string {
+    return this.publicEndpoint || this.endpoint;
   }
 
   getBucketName(): string {
@@ -130,7 +171,7 @@ export class R2Service {
       ContentType: contentType,
     });
 
-    return getSignedUrl(this.client, command, {
+    return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
     });
   }
@@ -161,7 +202,7 @@ export class R2Service {
       ResponseContentDisposition: responseContentDisposition,
     });
 
-    return getSignedUrl(this.client, command, {
+    return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
     });
   }
@@ -171,6 +212,10 @@ export class R2Service {
    * @param key Đường dẫn file trong bucket
    */
   getPublicUrl(key: string): string {
+    if (this.publicEndpoint && this.publicEndpoint.trim().length > 0) {
+      const base = this.publicEndpoint.replace(/\/$/, "");
+      return `${base}/${this.bucketName}/${key}`;
+    }
     if (r2Config.publicBaseUrl && r2Config.publicBaseUrl.trim().length > 0) {
       const base = r2Config.publicBaseUrl.replace(/\/$/, "");
       return `${base}/${key}`;

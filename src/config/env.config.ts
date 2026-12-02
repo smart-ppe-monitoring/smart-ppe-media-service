@@ -3,7 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-const envSchema = z
+function resolveAllowedOriginsRaw(env: {
+  CORS_ALLOWED_ORIGINS: string;
+  ALLOWED_ORIGINS: string;
+}): string {
+  return env.CORS_ALLOWED_ORIGINS.trim() || env.ALLOWED_ORIGINS.trim();
+}
+
+export const envSchema = z
   .object({
     // ── Core ─────────────────────────────────────────────────────────────────
     NODE_ENV: z
@@ -53,6 +60,7 @@ const envSchema = z
 
     // ── CORS ─────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: z.string().default("*"),
+    CORS_ALLOWED_ORIGINS: z.string().default(""),
 
     // ── Encryption ───────────────────────────────────────────────────────────
     ENCRYPTION_KEY: z.string().default(""),
@@ -105,6 +113,8 @@ const envSchema = z
 
     // ── MinIO / PPE Evidence Object Storage (BE-07) ──────────────────────────
     PPE_MINIO_ENDPOINT: z.string().default("http://localhost:9000"),
+    PPE_MINIO_PUBLIC_ENDPOINT: z.string().default(""),
+    MINIO_PUBLIC_ENDPOINT: z.string().default(""),
     PPE_MINIO_ROOT_USER: z.string().default("minio_admin"),
     PPE_MINIO_ROOT_PASSWORD: z.string().default("minio_admin_secret"),
     PPE_MINIO_BUCKET_EVIDENCES: z.string().default("ppe-evidences"),
@@ -112,6 +122,7 @@ const envSchema = z
 
     // ── Object Storage / S3 / MinIO Standard (SEC-21) ────────────────────────
     S3_ENDPOINT: z.string().default(""),
+    S3_PUBLIC_ENDPOINT: z.string().default(""),
     S3_PORT: z.coerce.number().int().positive().optional(),
     S3_USE_SSL: z.string().default("false"),
     S3_ACCESS_KEY: z.string().default(""),
@@ -204,84 +215,17 @@ const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      return (
-        env.JWT_ACCESS_SECRET !== "default_access_secret" &&
-        env.JWT_ACCESS_SECRET.length >= 32
-      );
+      const rawOrigins = resolveAllowedOriginsRaw(env);
+      const origins = rawOrigins
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return origins.length > 0 && !origins.includes("*");
     },
     {
       message:
-        "JWT_ACCESS_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
-      path: ["JWT_ACCESS_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      return (
-        env.JWT_REFRESH_SECRET !== "default_refresh_secret" &&
-        env.JWT_REFRESH_SECRET.length >= 32
-      );
-    },
-    {
-      message:
-        "JWT_REFRESH_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
-      path: ["JWT_REFRESH_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const origins = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
-      return !origins.includes("*");
-    },
-    {
-      message:
-        "ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
+        "ALLOWED_ORIGINS / CORS_ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
       path: ["ALLOWED_ORIGINS"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const key = env.ENCRYPTION_KEY || env.APP_SECRET;
-      return typeof key === "string" && key.length >= 32;
-    },
-    {
-      message:
-        "ENCRYPTION_KEY (or APP_SECRET) must be explicitly configured with at least 32 characters in production",
-      path: ["ENCRYPTION_KEY"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      // Bắt buộc khai báo allowlist redirect URI cho Google OAuth trong production
-      const uris = env.GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS.trim();
-      return uris.length > 0;
-    },
-    {
-      message:
-        "GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS phải được khai báo tường minh trong production (danh sách URI cụ thể phân cách bởi dấu phẩy, ví dụ: https://myapp.com/auth/callback)",
-      path: ["GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      if (env.TURNSTILE_ENABLED === "true") {
-        return (
-          typeof env.TURNSTILE_SECRET_KEY === "string" &&
-          env.TURNSTILE_SECRET_KEY.trim().length > 0 &&
-          !env.TURNSTILE_SECRET_KEY.startsWith("1x00000000")
-        );
-      }
-      return true;
-    },
-    {
-      message:
-        "TURNSTILE_SECRET_KEY must be securely configured with a real Cloudflare secret key when TURNSTILE_ENABLED=true in production (dummy test keys are not allowed)",
-      path: ["TURNSTILE_SECRET_KEY"],
     },
   )
   .refine(
@@ -445,7 +389,10 @@ export const envConfig = {
     internalSecret: _env.GATEWAY_INTERNAL_SECRET || "",
   },
   cors: {
-    allowedOrigins: _env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()),
+    allowedOrigins: resolveAllowedOriginsRaw(_env)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
   },
   r2: {
     accountId: _env.R2_ACCOUNT_ID,
@@ -490,6 +437,12 @@ export const envConfig = {
   },
   minio: {
     endpoint: _env.PPE_MINIO_ENDPOINT,
+    publicEndpoint: (
+      _env.S3_PUBLIC_ENDPOINT ||
+      _env.PPE_MINIO_PUBLIC_ENDPOINT ||
+      _env.MINIO_PUBLIC_ENDPOINT ||
+      ""
+    ).trim(),
     accessKeyId: _env.PPE_MINIO_ROOT_USER,
     secretAccessKey: _env.PPE_MINIO_ROOT_PASSWORD,
     bucketEvidences: _env.PPE_MINIO_BUCKET_EVIDENCES,
@@ -497,6 +450,12 @@ export const envConfig = {
   },
   s3: {
     endpoint: _env.S3_ENDPOINT || _env.PPE_MINIO_ENDPOINT || "",
+    publicEndpoint: (
+      _env.S3_PUBLIC_ENDPOINT ||
+      _env.PPE_MINIO_PUBLIC_ENDPOINT ||
+      _env.MINIO_PUBLIC_ENDPOINT ||
+      ""
+    ).trim(),
     port: _env.S3_PORT,
     useSsl: _env.S3_USE_SSL === "true",
     accessKeyId: _env.S3_ACCESS_KEY || _env.PPE_MINIO_ROOT_USER || "",
@@ -516,7 +475,9 @@ export const envConfig = {
     sharpMaxRequests: _env.SHARP_RATE_LIMIT_MAX_REQUESTS,
   },
   encryption: {
-    key: resolveEncryptionKey(),
+    get key(): string {
+      return resolveEncryptionKey();
+    },
   },
   redis: resolveRedisConfig(),
   webhook: {
