@@ -5,9 +5,28 @@ import { EventName } from "../constants/event.constant";
 export type {
   PPEViolationDetectedPayload,
   PPEIncidentResolvedPayload,
-  PPECameraStatusChangedPayload,
-  PPESiteAlertTriggeredPayload,
 } from "./kafka-event.type";
+
+export interface PPECameraStatusChangedPayload {
+  cameraId: string;
+  cameraCode: string;
+  siteId: string;
+  previousStatus: string;
+  currentStatus: string;
+  reason?: string;
+  timestamp: string;
+}
+
+export interface PPESiteAlertTriggeredPayload {
+  siteId: string;
+  siteCode: string;
+  siteName: string;
+  alertLevel: "WARNING" | "CRITICAL";
+  activeViolationsCount: number;
+  thresholdLimit: number;
+  message: string;
+  timestamp: string;
+}
 
 export interface UserRegisteredPayload {
   userId: string;
@@ -79,8 +98,6 @@ export interface FileDeletedPayload {
 import type {
   PPEViolationDetectedPayload,
   PPEIncidentResolvedPayload,
-  PPECameraStatusChangedPayload,
-  PPESiteAlertTriggeredPayload,
 } from "./kafka-event.type";
 
 export interface PPEIncidentCreatedPayload {

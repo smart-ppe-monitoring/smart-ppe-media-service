@@ -131,53 +131,6 @@ export const ppeIncidentResolvedKafkaEventSchema = z.object({
 });
 
 /**
- * ── 3. Schema sự kiện: ppe.camera.status_changed ──────────────────────────────
- * Được phát ra khi Camera Service hoặc Watchdog phát hiện camera online/offline.
- */
-export const ppeCameraStatusChangedPayloadSchema = z.object({
-  cameraId: z.string(),
-  cameraCode: z.string(),
-  siteId: z.string(),
-  previousStatus: z.enum(["ONLINE", "OFFLINE", "DEGRADED"]),
-  currentStatus: z.enum(["ONLINE", "OFFLINE", "DEGRADED"]),
-  reason: z.string().optional(),
-  timestamp: z.string().datetime(),
-});
-
-export const ppeCameraStatusChangedKafkaEventSchema = z.object({
-  eventId: z.string().uuid(),
-  topic: z.literal(KAFKA_TOPICS.PPE_CAMERA_STATUS_CHANGED),
-  traceId: z.string().min(1),
-  timestamp: z.number().int().positive(),
-  producer: z.string().min(1).default("ppe-camera-service"),
-  payload: ppeCameraStatusChangedPayloadSchema,
-});
-
-/**
- * ── 4. Schema sự kiện: ppe.site.alert_triggered ───────────────────────────────
- * Được phát ra khi số lượng vi phạm tại một công trường vượt ngưỡng an toàn.
- */
-export const ppeSiteAlertTriggeredPayloadSchema = z.object({
-  siteId: z.string(),
-  siteCode: z.string(),
-  siteName: z.string(),
-  alertLevel: z.enum(["WARNING", "CRITICAL"]),
-  activeViolationsCount: z.number().int().positive(),
-  thresholdLimit: z.number().int().positive(),
-  message: z.string().min(1),
-  timestamp: z.string().datetime(),
-});
-
-export const ppeSiteAlertTriggeredKafkaEventSchema = z.object({
-  eventId: z.string().uuid(),
-  topic: z.literal(KAFKA_TOPICS.PPE_SITE_ALERT_TRIGGERED),
-  traceId: z.string().min(1),
-  timestamp: z.number().int().positive(),
-  producer: z.string().min(1).default("ppe-monitoring-service"),
-  payload: ppeSiteAlertTriggeredPayloadSchema,
-});
-
-/**
  * Helper hàm kiểm tra và phân tích cú pháp Kafka Message an toàn
  * Nếu payload sai định dạng, trả về lỗi chi tiết để đưa vào Dead-Letter Queue
  */
