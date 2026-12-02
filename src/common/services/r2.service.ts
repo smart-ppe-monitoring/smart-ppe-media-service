@@ -113,9 +113,33 @@ export class R2Service {
       envConfig.minio?.bucketEvidences ||
       "smart-ppe-evidence";
 
+    const isProduction = process.env.NODE_ENV === "production";
+    const resolvedAccessKey = (accessKeyId || "").trim();
+    const resolvedSecretKey = (secretAccessKey || "").trim();
+    const hasCustomExplicitCreds = Boolean(
+      options?.accessKeyId && options?.secretAccessKey,
+    );
+    const defaultMinioAccessKeys = new Set(["minio_admin", "minioadmin"]);
+    const defaultMinioSecretKeys = new Set([
+      "minio_admin_secret",
+      "minioadmin",
+    ]);
+
+    if (
+      isProduction &&
+      (!resolvedAccessKey ||
+        !resolvedSecretKey ||
+        defaultMinioAccessKeys.has(resolvedAccessKey.toLowerCase()) ||
+        defaultMinioSecretKeys.has(resolvedSecretKey.toLowerCase()))
+    ) {
+      throw new Error(
+        "Object Storage credentials (R2/S3/MinIO) cannot use empty or default values in production",
+      );
+    }
+
     const credentials = {
-      accessKeyId: accessKeyId || "minio_admin",
-      secretAccessKey: secretAccessKey || "minio_admin_secret",
+      accessKeyId: resolvedAccessKey || "minio_admin",
+      secretAccessKey: resolvedSecretKey || "minio_admin_secret",
     };
 
     this.client = new S3Client({
@@ -389,6 +413,42 @@ export class R2Service {
         );
       }
       chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  /**
+   * Đọc một phần đầu (Range) của đối tượng trên R2/S3 để kiểm tra magic bytes chống giả mạo MIME (MED-P1-01).
+   */
+  async getObjectHeadBytes(
+    key: string,
+    maxBytes: number = 64,
+  ): Promise<Buffer> {
+    const safeBytes = Math.max(1, Math.min(maxBytes, 4096));
+    const command = new GetObjectCommand({
+      Bucket: this.bucketName,
+      Key: key,
+      Range: `bytes=0-${safeBytes - 1}`,
+    });
+    const response = await this.client.send(command);
+    if (!response.Body) {
+      return Buffer.alloc(0);
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const rawChunk of response.Body as any) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      const remaining = safeBytes - total;
+      if (remaining <= 0) break;
+      chunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
+      total += Math.min(chunk.length, remaining);
+      if (total >= safeBytes) {
+        if (typeof (response.Body as any).destroy === "function") {
+          (response.Body as any).destroy();
+        }
+        break;
+      }
     }
     return Buffer.concat(chunks);
   }

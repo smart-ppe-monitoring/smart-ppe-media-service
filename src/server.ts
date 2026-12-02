@@ -76,8 +76,9 @@ export const server = isTestEnvironment
         `[Media Service] Running on http://localhost:${PORT} in ${envConfig.nodeEnv} mode`,
       );
 
-        // 1. Đăng ký subscriber lắng nghe events liên quan tới storage
+        // 1. Đăng ký subscriber và khởi chạy BullMQ worker xử lý storage events
         storageCleanupSubscriber.register();
+        eventBus.startWorker();
 
         console.log(
           "[Media Service] ✅ StorageCleanupSubscriber is active and listening for storage events.",

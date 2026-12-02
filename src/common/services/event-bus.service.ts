@@ -1,4 +1,4 @@
-import { Queue, QueueOptions } from "bullmq";
+import { Queue, QueueOptions, Worker } from "bullmq";
 import IORedis from "ioredis";
 import { uuidv7 } from "uuidv7";
 import { Prisma } from "@prisma/client-media";
@@ -66,6 +66,8 @@ export const SENSITIVE_OUTBOX_FIELDS = [
 
 export class EventBusService {
   private queue?: Queue<EventEnvelope>;
+  private worker?: Worker<EventEnvelope>;
+  private workerRedis?: IORedis;
   private notificationQueue?: Queue<EventEnvelope>;
   private dlqQueue?: Queue<DlqRecord>;
   private redisConnection?: IORedis;
@@ -152,7 +154,7 @@ export class EventBusService {
       };
 
       this.queue = new Queue<EventEnvelope>(
-        EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME,
+        EVENT_BUS_CONSTANTS.MEDIA_QUEUE_NAME,
         queueOptions,
       );
 
@@ -712,7 +714,72 @@ export class EventBusService {
     return this.handlers.get(eventName)?.size ?? 0;
   }
 
+  /**
+   * Khởi chạy BullMQ Worker tiêu thụ sự kiện trên hàng đợi riêng của Media Service (`events-media-queue`),
+   * đảm bảo StorageCleanupSubscriber và GDPR handler thực thi trong production.
+   */
+  public startWorker(): Worker<EventEnvelope> | null {
+    if (this.worker) return this.worker;
+    if (!this.isRedisAvailable || !this.redisConnection) {
+      return null;
+    }
+
+    const workerConnection =
+      typeof (this.redisConnection as any).duplicate === "function"
+        ? (this.redisConnection as any).duplicate({
+            maxRetriesPerRequest: null,
+            enableReadyCheck: false,
+          })
+        : this.redisConnection;
+
+    if (workerConnection !== this.redisConnection) {
+      this.workerRedis = workerConnection;
+    }
+
+    this.worker = new Worker<EventEnvelope>(
+      EVENT_BUS_CONSTANTS.MEDIA_QUEUE_NAME,
+      async (job) => {
+        await this.dispatchDirectly(job.data);
+      },
+      {
+        connection: workerConnection,
+        concurrency: 5,
+      },
+    );
+
+    this.worker.on("failed", (job, err) => {
+      if (!job) return;
+      const maxAttempts =
+        job.opts?.attempts ?? EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS;
+      if (job.attemptsMade >= maxAttempts) {
+        void this.moveToDlq(
+          job.data,
+          err?.message || String(err),
+          job.attemptsMade,
+        );
+      }
+    });
+
+    return this.worker;
+  }
+
+  public async stopWorker(): Promise<void> {
+    if (this.worker) {
+      await this.worker.close().catch(() => {});
+      this.worker = undefined;
+    }
+    if (this.workerRedis && this.workerRedis !== this.redisConnection) {
+      try {
+        this.workerRedis.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.workerRedis = undefined;
+    }
+  }
+
   public async close(): Promise<void> {
+    await this.stopWorker();
     this.handlers.clear();
     for (const timer of this.activeRetryTimers) {
       clearTimeout(timer);

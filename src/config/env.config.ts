@@ -274,6 +274,42 @@ export const envSchema = z
         "GATEWAY_INTERNAL_SECRET bắt buộc phải được cấu hình (>= 32 ký tự và không dùng giá trị mẫu) trong môi trường production",
       path: ["GATEWAY_INTERNAL_SECRET"],
     },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const hasR2Creds =
+        env.R2_ACCESS_KEY_ID.trim().length > 0 &&
+        env.R2_SECRET_ACCESS_KEY.trim().length > 0;
+      if (hasR2Creds) return true;
+
+      const accessKey = (
+        env.S3_ACCESS_KEY ||
+        env.PPE_MINIO_ROOT_USER ||
+        ""
+      ).trim();
+      const secretKey = (
+        env.S3_SECRET_KEY ||
+        env.PPE_MINIO_ROOT_PASSWORD ||
+        ""
+      ).trim();
+      const accessLower = accessKey.toLowerCase();
+      const secretLower = secretKey.toLowerCase();
+      const defaultAccess = new Set(["", "minio_admin", "minioadmin"]);
+      const defaultSecret = new Set(["", "minio_admin_secret", "minioadmin"]);
+
+      return (
+        !defaultAccess.has(accessLower) &&
+        !defaultSecret.has(secretLower) &&
+        !accessLower.includes("change_me") &&
+        !secretLower.includes("change_me")
+      );
+    },
+    {
+      message:
+        "Object Storage credentials (R2 hoặc S3/MinIO) không được để trống hoặc dùng giá trị mặc định 'minio_admin'/'minio_admin_secret' trong môi trường production",
+      path: ["PPE_MINIO_ROOT_USER"],
+    },
   );
 
 const _parsed = envSchema.safeParse(process.env);

@@ -210,6 +210,91 @@ export class FileService {
     });
   }
 
+  /**
+   * Kiểm tra magic bytes phần đầu tệp tin để phát hiện giả mạo MIME type (HTML/SVG disguised as raster image/PDF).
+   */
+  public validateUploadedMagicBytes(
+    buffer: Buffer,
+    declaredMime: string,
+  ): boolean {
+    if (!buffer || buffer.length === 0) {
+      return false;
+    }
+
+    const normalized = declaredMime.split(";")[0].trim().toLowerCase();
+    const canonicalMime = normalized === "image/jpg" ? "image/jpeg" : normalized;
+
+    // Kiểm tra payload văn bản/XML/HTML/SVG giả mạo tệp ảnh hoặc PDF
+    const headText = buffer
+      .subarray(0, Math.min(buffer.length, 64))
+      .toString("utf8")
+      .replace(/^\uFEFF/, "")
+      .trimStart()
+      .toLowerCase();
+    if (
+      headText.startsWith("<svg") ||
+      headText.startsWith("<!doctype html") ||
+      headText.startsWith("<html") ||
+      headText.startsWith("<script") ||
+      headText.startsWith("<?xml")
+    ) {
+      return false;
+    }
+
+    switch (canonicalMime) {
+      case "image/jpeg":
+        return (
+          buffer.length >= 3 &&
+          buffer[0] === 0xff &&
+          buffer[1] === 0xd8 &&
+          buffer[2] === 0xff
+        );
+      case "image/png":
+        return (
+          buffer.length >= 8 &&
+          buffer[0] === 0x89 &&
+          buffer[1] === 0x50 &&
+          buffer[2] === 0x4e &&
+          buffer[3] === 0x47 &&
+          buffer[4] === 0x0d &&
+          buffer[5] === 0x0a &&
+          buffer[6] === 0x1a &&
+          buffer[7] === 0x0a
+        );
+      case "image/gif": {
+        const sig = buffer.subarray(0, 6).toString("ascii");
+        return sig === "GIF87a" || sig === "GIF89a";
+      }
+      case "image/webp":
+        return (
+          buffer.length >= 12 &&
+          buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+          buffer.subarray(8, 12).toString("ascii") === "WEBP"
+        );
+      case "image/tiff":
+        return (
+          buffer.length >= 4 &&
+          ((buffer[0] === 0x49 &&
+            buffer[1] === 0x49 &&
+            buffer[2] === 0x2a &&
+            buffer[3] === 0x00) ||
+            (buffer[0] === 0x4d &&
+              buffer[1] === 0x4d &&
+              buffer[2] === 0x00 &&
+              buffer[3] === 0x2a))
+        );
+      case "image/avif":
+        return (
+          buffer.length >= 12 &&
+          buffer.subarray(4, 8).toString("ascii") === "ftyp"
+        );
+      case "application/pdf":
+        return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+      default:
+        return true;
+    }
+  }
+
   private sanitizeFilename(filename: string): string {
     const ext = path.extname(filename).toLowerCase();
     const basename = path
@@ -301,62 +386,76 @@ export class FileService {
       expiresIn,
     );
 
-    const fileRecord = await this.repository.create({
-      userId,
-      siteId: resolvedSiteId,
-      originalName: data.fileName,
-      fileName: sanitizedName,
-      mimeType: data.mimeType,
-      size: data.size,
-      bucketKey,
-      folder,
-      isPublic: data.isPublic ?? false,
-      metadata: (data.metadata ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-    });
-
-    // Event-Driven Backbone: Publish file.uploaded_unconfirmed event
-    const uploadExpiresAt = new Date(
-      Date.now() + expiresIn * 1000,
-    ).toISOString();
-    if (typeof this.eventBus?.publish === "function") {
-      // SEC-62: Resolve bucket dynamically from r2Service or config without hardcoded template-be-bucket fallback
-      const targetBucket =
-        (typeof this.r2Service.getBucketName === "function"
-          ? this.r2Service.getBucketName()
-          : undefined) ||
-        r2Config.bucketName ||
-        envConfig.s3?.bucket ||
-        envConfig.minio?.bucketEvidences ||
-        "smart-ppe-evidence";
-
-      await this.eventBus
-        .publish(EVENT_NAMES.FILE_UPLOADED_UNCONFIRMED, {
-          fileId: fileRecord.id,
-          key: bucketKey,
-          bucket: targetBucket,
-          expiresAt: uploadExpiresAt,
-        })
-        .catch((err) => {
-          console.warn(
-            "[FileService] Failed to publish file.uploaded_unconfirmed event:",
-            err?.message || err,
-          );
-        });
-    }
-
-    await this.repository.createAuditLog({
-      actorId: userId,
-      action: AUDIT_ACTION.REQUEST_FILE_UPLOAD,
-      targetType: AUDIT_TARGET_TYPE.FILE,
-      targetId: fileRecord.id,
-      details: {
-        bucketKey,
+    const runWrite = async (repo: FileRepository, tx?: any) => {
+      const fileRecord = await repo.create({
+        userId,
+        siteId: resolvedSiteId,
         originalName: data.fileName,
-        isPublic: data.isPublic,
-      },
-      ipAddress: metadata?.ipAddress,
-      userAgent: metadata?.userAgent,
-    });
+        fileName: sanitizedName,
+        mimeType: data.mimeType,
+        size: data.size,
+        bucketKey,
+        folder,
+        isPublic: data.isPublic ?? false,
+        metadata: (data.metadata ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+      });
+
+      // Event-Driven Backbone: Publish file.uploaded_unconfirmed event (atomic with tx when available)
+      const uploadExpiresAt = new Date(
+        Date.now() + expiresIn * 1000,
+      ).toISOString();
+      if (typeof this.eventBus?.publish === "function") {
+        // SEC-62: Resolve bucket dynamically from r2Service or config without hardcoded template-be-bucket fallback
+        const targetBucket =
+          (typeof this.r2Service.getBucketName === "function"
+            ? this.r2Service.getBucketName()
+            : undefined) ||
+          r2Config.bucketName ||
+          envConfig.s3?.bucket ||
+          envConfig.minio?.bucketEvidences ||
+          "smart-ppe-evidence";
+
+        await this.eventBus
+          .publish(
+            EVENT_NAMES.FILE_UPLOADED_UNCONFIRMED,
+            {
+              fileId: fileRecord.id,
+              key: bucketKey,
+              bucket: targetBucket,
+              expiresAt: uploadExpiresAt,
+            },
+            tx ? { tx } : undefined,
+          )
+          .catch((err) => {
+            if (tx) throw err;
+            console.warn(
+              "[FileService] Failed to publish file.uploaded_unconfirmed event:",
+              err?.message || err,
+            );
+          });
+      }
+
+      await repo.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.REQUEST_FILE_UPLOAD,
+        targetType: AUDIT_TARGET_TYPE.FILE,
+        targetId: fileRecord.id,
+        details: {
+          bucketKey,
+          originalName: data.fileName,
+          isPublic: data.isPublic,
+        },
+        ipAddress: metadata?.ipAddress,
+        userAgent: metadata?.userAgent,
+      });
+
+      return fileRecord;
+    };
+
+    const fileRecord =
+      typeof (this.repository as any).runInTransaction === "function"
+        ? await (this.repository as any).runInTransaction(runWrite)
+        : await runWrite(this.repository);
 
     return {
       fileId: fileRecord.id,
@@ -422,6 +521,14 @@ export class FileService {
     }
 
     const actualSize = headInfo.size;
+    if (actualSize <= 0) {
+      throw new AppError(
+        "Tệp tin tải lên rỗng (0 bytes)",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const maxFileSizeMb = 100;
     const maxSizeBytes = maxFileSizeMb * 1024 * 1024;
     if (actualSize > maxSizeBytes) {
@@ -432,8 +539,52 @@ export class FileService {
       );
     }
 
-    // Sử dụng kích thước thực tế từ HeadObject thay vì tin cậy dữ liệu client gửi lên
-    const finalSize = actualSize > 0 ? actualSize : (data?.size ?? file.size);
+    const normalizeMimeAlias = (raw: string): string => {
+      const m = raw.split(";")[0].trim().toLowerCase();
+      return m === "image/jpg" ? "image/jpeg" : m;
+    };
+
+    if (headInfo.contentType && headInfo.contentType.trim().length > 0) {
+      const headMime = normalizeMimeAlias(headInfo.contentType);
+      if (!this.isMimeTypeAllowed(headMime, [...DEFAULT_ALLOWED_MIME_TYPES])) {
+        throw new AppError(
+          `Định dạng tệp lưu trữ '${headInfo.contentType}' không được hệ thống hỗ trợ`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+      if (file.mimeType && file.mimeType.trim().length > 0) {
+        const declaredMime = normalizeMimeAlias(file.mimeType);
+        if (headMime !== declaredMime) {
+          throw new AppError(
+            `Định dạng tệp thực tế ('${headMime}') không khớp với định dạng khai báo ('${declaredMime}')`,
+            400,
+            ERROR_CODE.VALIDATION_ERROR,
+          );
+        }
+      }
+    }
+
+    if (typeof this.r2Service.getObjectHeadBytes === "function") {
+      const headBytes = await this.r2Service.getObjectHeadBytes(
+        file.bucketKey,
+        64,
+      );
+      const effectiveMime = file.mimeType || headInfo.contentType || "";
+      if (
+        effectiveMime &&
+        !this.validateUploadedMagicBytes(headBytes, effectiveMime)
+      ) {
+        throw new AppError(
+          "Nội dung tệp tin không khớp với định dạng khai báo hoặc chứa nội dung không hợp lệ",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
+    // Luôn sử dụng kích thước thực tế từ HeadObject (tuyệt đối không fallback về size client báo)
+    const finalSize = actualSize;
     const updated = await this.repository.confirmUpload(id, finalSize);
 
     await this.repository.createAuditLog({
@@ -739,33 +890,46 @@ export class FileService {
     // SEC-18: Bảo lưu binary trên R2 trong suốt thời hạn 30 ngày (soft-delete retention).
     // Tuyệt đối không xóa physical storage object tại đây; việc xóa vĩnh viễn trên R2
     // sẽ do cleanupOrphanFiles thực thi sau khi đã hết hạn lưu trữ 30 ngày.
-    await this.repository.delete(id);
+    const runDelete = async (repo: FileRepository, tx?: any) => {
+      await repo.delete(id);
 
-    await this.repository.createAuditLog({
-      actorId: userId,
-      action: AUDIT_ACTION.DELETE_FILE,
-      targetType: AUDIT_TARGET_TYPE.FILE,
-      targetId: id,
-      details: { bucketKey: file.bucketKey, fileName: file.fileName },
-      ipAddress: metadata?.ipAddress,
-      userAgent: metadata?.userAgent,
-    });
+      await repo.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.DELETE_FILE,
+        targetType: AUDIT_TARGET_TYPE.FILE,
+        targetId: id,
+        details: { bucketKey: file.bucketKey, fileName: file.fileName },
+        ipAddress: metadata?.ipAddress,
+        userAgent: metadata?.userAgent,
+      });
 
-    // Event-Driven Backbone: Publish file.deleted event (SEC-40)
-    if (typeof this.eventBus?.publish === "function") {
-      await this.eventBus
-        .publish(EVENT_NAMES.FILE_DELETED, {
-          fileId: file.id,
-          bucketKey: file.bucketKey,
-          deletedAt: new Date().toISOString(),
-          actorId: userId || null,
-        })
-        .catch((err) => {
-          console.warn(
-            "[FileService] Failed to publish file.deleted event:",
-            err?.message || err,
-          );
-        });
+      // Event-Driven Backbone: Publish file.deleted event (SEC-40)
+      if (typeof this.eventBus?.publish === "function") {
+        await this.eventBus
+          .publish(
+            EVENT_NAMES.FILE_DELETED,
+            {
+              fileId: file.id,
+              bucketKey: file.bucketKey,
+              deletedAt: new Date().toISOString(),
+              actorId: userId || null,
+            },
+            tx ? { tx } : undefined,
+          )
+          .catch((err) => {
+            if (tx) throw err;
+            console.warn(
+              "[FileService] Failed to publish file.deleted event:",
+              err?.message || err,
+            );
+          });
+      }
+    };
+
+    if (typeof (this.repository as any).runInTransaction === "function") {
+      await (this.repository as any).runInTransaction(runDelete);
+    } else {
+      await runDelete(this.repository);
     }
   }
 
@@ -851,9 +1015,8 @@ export class FileService {
         ? `${Math.max(0, Math.round((1 - processed.info.size / file.size) * 100))}%`
         : "0%";
 
-    let record;
-    try {
-      record = await this.repository.createDirectFile({
+    const persistDirectRecord = async (repo: FileRepository, tx?: any) => {
+      const created = await repo.createDirectFile({
         userId: userId || null,
         siteId: resolvedSiteId,
         originalName: file.originalname,
@@ -873,47 +1036,62 @@ export class FileService {
           compressionRatio,
         },
       });
+
+      await repo.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.UPLOAD_FILE,
+        targetType: AUDIT_TARGET_TYPE.FILE,
+        targetId: created.id,
+        details: {
+          bucketKey,
+          originalSize: file.size,
+          compressedSize: processed.info.size,
+          compressionRatio,
+          format: processed.info.format,
+        },
+        ipAddress: context?.ipAddress,
+        userAgent: context?.userAgent,
+      });
+
+      // Event-Driven Backbone: Publish file.created event (SEC-39)
+      if (typeof this.eventBus?.publish === "function") {
+        await this.eventBus
+          .publish(
+            EVENT_NAMES.FILE_CREATED,
+            {
+              fileId: created.id,
+              bucketKey: created.bucketKey,
+              fileName: created.fileName,
+              mimeType: created.mimeType,
+              size: created.size,
+              userId: created.userId,
+              folder: created.folder,
+              isPublic: created.isPublic,
+              metadata: (created.metadata as any) ?? {},
+            },
+            tx ? { tx } : undefined,
+          )
+          .catch((err) => {
+            if (tx) throw err;
+            console.warn(
+              "[FileService] Failed to publish file.created event:",
+              err?.message || err,
+            );
+          });
+      }
+
+      return created;
+    };
+
+    let record;
+    try {
+      record =
+        typeof (this.repository as any).runInTransaction === "function"
+          ? await (this.repository as any).runInTransaction(persistDirectRecord)
+          : await persistDirectRecord(this.repository);
     } catch (dbErr) {
       await this.r2Service.deleteFiles([bucketKey]).catch(() => {});
       throw dbErr;
-    }
-
-    await this.repository.createAuditLog({
-      actorId: userId,
-      action: AUDIT_ACTION.UPLOAD_FILE,
-      targetType: AUDIT_TARGET_TYPE.FILE,
-      targetId: record.id,
-      details: {
-        bucketKey,
-        originalSize: file.size,
-        compressedSize: processed.info.size,
-        compressionRatio,
-        format: processed.info.format,
-      },
-      ipAddress: context?.ipAddress,
-      userAgent: context?.userAgent,
-    });
-
-    // Event-Driven Backbone: Publish file.created event (SEC-39)
-    if (typeof this.eventBus?.publish === "function") {
-      await this.eventBus
-        .publish(EVENT_NAMES.FILE_CREATED, {
-          fileId: record.id,
-          bucketKey: record.bucketKey,
-          fileName: record.fileName,
-          mimeType: record.mimeType,
-          size: record.size,
-          userId: record.userId,
-          folder: record.folder,
-          isPublic: record.isPublic,
-          metadata: (record.metadata as any) ?? {},
-        })
-        .catch((err) => {
-          console.warn(
-            "[FileService] Failed to publish file.created event:",
-            err?.message || err,
-          );
-        });
     }
 
     return {
@@ -1061,9 +1239,8 @@ export class FileService {
         processed.info.mimeType,
       );
 
-      let record;
-      try {
-        record = await this.repository.createDirectFile({
+      const persistTransformed = async (repo: FileRepository, tx?: any) => {
+        const created = await repo.createDirectFile({
           userId,
           siteId: file.siteId ?? null,
           originalName: `transformed_${file.originalName}`,
@@ -1080,49 +1257,64 @@ export class FileService {
             format: processed.info.format,
           },
         });
+
+        if (typeof repo?.createAuditLog === "function") {
+          await repo
+            .createAuditLog({
+              actorId: userId,
+              action: AUDIT_ACTION.UPLOAD_FILE,
+              targetType: AUDIT_TARGET_TYPE.FILE,
+              targetId: created.id,
+              details: {
+                bucketKey: newBucketKey,
+                sourceFileId: file.id,
+                size: processed.info.size,
+                format: processed.info.format,
+                transformed: true,
+              },
+            })
+            .catch(() => {});
+        }
+
+        // SEC-59: Event-Driven Backbone - Publish file.created event and record transactional outbox
+        if (typeof this.eventBus?.publish === "function") {
+          await this.eventBus
+            .publish(
+              EVENT_NAMES.FILE_CREATED,
+              {
+                fileId: created.id,
+                bucketKey: created.bucketKey,
+                fileName: created.fileName,
+                mimeType: created.mimeType,
+                size: created.size,
+                userId: created.userId,
+                folder: created.folder,
+                isPublic: created.isPublic,
+                metadata: (created.metadata as any) ?? {},
+              },
+              tx ? { tx } : undefined,
+            )
+            .catch((err) => {
+              if (tx) throw err;
+              console.warn(
+                "[FileService] Failed to publish file.created event on transformed image:",
+                err?.message || err,
+              );
+            });
+        }
+
+        return created;
+      };
+
+      let record;
+      try {
+        record =
+          typeof (this.repository as any).runInTransaction === "function"
+            ? await (this.repository as any).runInTransaction(persistTransformed)
+            : await persistTransformed(this.repository);
       } catch (dbErr) {
         await this.r2Service.deleteFiles([newBucketKey]).catch(() => {});
         throw dbErr;
-      }
-
-      if (typeof this.repository?.createAuditLog === "function") {
-        await this.repository
-          .createAuditLog({
-            actorId: userId,
-            action: AUDIT_ACTION.UPLOAD_FILE,
-            targetType: AUDIT_TARGET_TYPE.FILE,
-            targetId: record.id,
-            details: {
-              bucketKey: newBucketKey,
-              sourceFileId: file.id,
-              size: processed.info.size,
-              format: processed.info.format,
-              transformed: true,
-            },
-          })
-          .catch(() => {});
-      }
-
-      // SEC-59: Event-Driven Backbone - Publish file.created event and record transactional outbox
-      if (typeof this.eventBus?.publish === "function") {
-        await this.eventBus
-          .publish(EVENT_NAMES.FILE_CREATED, {
-            fileId: record.id,
-            bucketKey: record.bucketKey,
-            fileName: record.fileName,
-            mimeType: record.mimeType,
-            size: record.size,
-            userId: record.userId,
-            folder: record.folder,
-            isPublic: record.isPublic,
-            metadata: (record.metadata as any) ?? {},
-          })
-          .catch((err) => {
-            console.warn(
-              "[FileService] Failed to publish file.created event for transformed image:",
-              err?.message || err,
-            );
-          });
       }
 
       return {

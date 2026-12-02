@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client-media";
+import { Prisma, PrismaClient } from "@prisma/client-media";
 import { prisma } from "../../database/prisma.client";
 import { FileQueryDto } from "./file.dto";
 import {
@@ -33,10 +33,25 @@ const fileSelect = {
 export const FILE_RECORDS_FTS_VECTOR_EXPR = Prisma.sql`to_tsvector('simple', coalesce(f.original_name, '') || ' ' || coalesce(f.file_name, '') || ' ' || coalesce(f.folder, ''))`;
 
 export class FileRepository {
-  private db: any;
+  private db: PrismaClient;
 
-  constructor(dbClient: any = prisma) {
+  constructor(dbClient: PrismaClient | any = prisma) {
     this.db = dbClient;
+  }
+
+  /**
+   * Thực thi tác vụ DB + Outbox trong cùng transaction PostgreSQL khi Prisma $transaction khả dụng.
+   */
+  async runInTransaction<T>(
+    fn: (txRepo: FileRepository, tx?: any) => Promise<T>,
+  ): Promise<T> {
+    if (typeof this.db?.$transaction === "function") {
+      return this.db.$transaction(async (tx: any) => {
+        const txRepo = new FileRepository(tx);
+        return fn(txRepo, tx);
+      });
+    }
+    return fn(this, undefined);
   }
 
   async create(data: {
@@ -182,18 +197,18 @@ export class FileRepository {
       };
     const orderBy = SORT_MAP[sortBy] ?? { createdAt: order };
 
-    const [data, total] = await prisma.$transaction([
-      prisma.fileRecord.findMany({
+    const [data, total] = await this.db.$transaction([
+      this.db.fileRecord.findMany({
         where,
         select: fileSelect,
         orderBy,
         skip,
         take,
       }),
-      prisma.fileRecord.count({ where }),
+      this.db.fileRecord.count({ where }),
     ]);
 
-    const mappedData = data.map((f) => ({
+    const mappedData = data.map((f: any) => ({
       ...f,
       size: Number(f.size),
     }));
@@ -303,8 +318,8 @@ export class FileRepository {
     const whereClause = Prisma.sql`WHERE ${Prisma.join(whereConditions, " AND ")}`;
 
     try {
-      const [rawFiles, countResult] = await prisma.$transaction([
-        prisma.$queryRaw<
+      const [rawFiles, countResult] = await this.db.$transaction([
+        this.db.$queryRaw<
           Array<{
             id: string;
             user_id: string | null;
@@ -312,7 +327,7 @@ export class FileRepository {
             original_name: string;
             file_name: string;
             mime_type: string;
-            size: number;
+            size: number | bigint;
             bucket_key: string;
             folder: string;
             is_public: boolean;
@@ -334,22 +349,22 @@ export class FileRepository {
           OFFSET ${skip}
           LIMIT ${take}
         `,
-        prisma.$queryRaw<Array<{ count: bigint }>>`
+        this.db.$queryRaw<Array<{ count: bigint }>>`
           SELECT COUNT(*)::bigint as count
           FROM file_records f
           ${whereClause}
         `,
       ]);
 
-      const total = Number(countResult[0]?.count ?? 0);
-      const data = rawFiles.map((f) => ({
+      const total = Number((countResult as any)[0]?.count ?? 0);
+      const data = (rawFiles as any[]).map((f: any) => ({
         id: f.id,
         userId: f.user_id,
         siteId: f.site_id ?? null,
         originalName: f.original_name,
         fileName: f.file_name,
         mimeType: f.mime_type,
-        size: f.size,
+        size: Number(f.size),
         bucketKey: f.bucket_key,
         folder: f.folder,
         isPublic: f.is_public,
@@ -379,7 +394,7 @@ export class FileRepository {
    */
   async ensureFtsIndex(): Promise<void> {
     try {
-      await prisma.$executeRawUnsafe(`
+      await this.db.$executeRawUnsafe(`
         CREATE INDEX IF NOT EXISTS "idx_file_records_fts" ON "file_records" USING gin (
           to_tsvector('simple', coalesce("original_name", '') || ' ' || coalesce("file_name", '') || ' ' || coalesce("folder", ''))
         );
@@ -390,7 +405,7 @@ export class FileRepository {
   }
 
   async delete(id: string) {
-    return prisma.fileRecord.update({
+    return this.db.fileRecord.update({
       where: { id },
       data: {
         deletedAt: new Date(),
@@ -408,7 +423,7 @@ export class FileRepository {
     ipAddress?: string;
     userAgent?: string;
   }) {
-    return prisma.auditLog.create({
+    return this.db.auditLog.create({
       data: {
         actorId: data.actorId,
         action: data.action,
@@ -453,7 +468,7 @@ export class FileRepository {
   }
 
   findUnconfirmedOlderThan(cutoff: Date, limit = 100) {
-    return prisma.fileRecord.findMany({
+    return this.db.fileRecord.findMany({
       where: {
         isConfirmed: false,
         createdAt: { lt: cutoff },
@@ -469,7 +484,7 @@ export class FileRepository {
   }
 
   findSoftDeletedOlderThan(cutoff: Date, limit = 100) {
-    return prisma.fileRecord.findMany({
+    return this.db.fileRecord.findMany({
       where: {
         deletedAt: { not: null, lt: cutoff },
       },
@@ -488,7 +503,7 @@ export class FileRepository {
    */
   markCleanupPending(ids: string[]) {
     if (!ids || ids.length === 0) return Promise.resolve({ count: 0 });
-    return prisma.fileRecord.updateMany({
+    return this.db.fileRecord.updateMany({
       where: { id: { in: ids } },
       data: {
         deletedAt: new Date(),
@@ -498,7 +513,7 @@ export class FileRepository {
 
   hardDeleteMany(ids: string[]) {
     if (!ids || ids.length === 0) return Promise.resolve({ count: 0 });
-    return prisma.fileRecord.deleteMany({
+    return this.db.fileRecord.deleteMany({
       where: { id: { in: ids } },
     });
   }
@@ -507,7 +522,7 @@ export class FileRepository {
    * SEC-63: Tìm danh sách tệp thuộc người dùng phục vụ xóa dữ liệu theo GDPR Article 17
    */
   findByUserId(userId: string) {
-    return prisma.fileRecord.findMany({
+    return this.db.fileRecord.findMany({
       where: { userId },
       select: { id: true, bucketKey: true },
     });
@@ -517,7 +532,7 @@ export class FileRepository {
    * SEC-63: Xóa vĩnh viễn toàn bộ bản ghi tệp của người dùng theo GDPR Article 17
    */
   deleteByUserId(userId: string) {
-    return prisma.fileRecord.deleteMany({
+    return this.db.fileRecord.deleteMany({
       where: { userId },
     });
   }

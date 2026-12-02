@@ -12,6 +12,8 @@ describe("GRP-P0-01 & GRP-P0-02: Media production env & MinIO public presignClie
       CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",
       AUTH_JWKS_URL: "http://identity-service:9999/.well-known/jwks.json",
       GATEWAY_INTERNAL_SECRET: "g".repeat(32),
+      PPE_MINIO_ROOT_USER: "prod_ppe_minio_user",
+      PPE_MINIO_ROOT_PASSWORD: "prod_ppe_minio_strong_secret_key",
     });
 
     assert.equal(parsed.success, true);
