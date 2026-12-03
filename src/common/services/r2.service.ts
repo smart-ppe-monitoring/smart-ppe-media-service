@@ -48,8 +48,8 @@ export class R2Service {
     let endpoint: string;
     let forcePathStyle = false;
     let region = "auto";
-    let accessKeyId = options?.accessKeyId || r2Config.accessKeyId;
-    let secretAccessKey = options?.secretAccessKey || r2Config.secretAccessKey;
+    let accessKeyId: string | undefined = options?.accessKeyId;
+    let secretAccessKey: string | undefined = options?.secretAccessKey;
 
     if (explicitS3Endpoint) {
       endpoint = explicitS3Endpoint;
@@ -57,35 +57,45 @@ export class R2Service {
       region = options?.region || process.env.S3_REGION || envConfig.s3?.region || "us-east-1";
       accessKeyId =
         accessKeyId ||
-        process.env.S3_ACCESS_KEY ||
+        process.env.S3_ACCESS_KEY?.trim() ||
+        process.env.PPE_MINIO_ROOT_USER?.trim() ||
         envConfig.s3?.accessKeyId ||
         envConfig.minio?.accessKeyId ||
+        r2Config.accessKeyId ||
         "minio_admin";
       secretAccessKey =
         secretAccessKey ||
-        process.env.S3_SECRET_KEY ||
+        process.env.S3_SECRET_KEY?.trim() ||
+        process.env.PPE_MINIO_ROOT_PASSWORD?.trim() ||
         envConfig.s3?.secretAccessKey ||
         envConfig.minio?.secretAccessKey ||
+        r2Config.secretAccessKey ||
         "minio_admin_secret";
     } else if (r2AccountId.length > 0) {
       endpoint = `https://${r2AccountId}.r2.cloudflarestorage.com`;
       forcePathStyle = options?.forcePathStyle ?? false;
       region = options?.region || "auto";
+      accessKeyId = accessKeyId || r2Config.accessKeyId;
+      secretAccessKey = secretAccessKey || r2Config.secretAccessKey;
     } else {
       endpoint = envConfig.minio?.endpoint || process.env.PPE_MINIO_ENDPOINT || "http://localhost:9000";
       forcePathStyle = options?.forcePathStyle ?? (envConfig.minio?.forcePathStyle ?? true);
       region = options?.region || "us-east-1";
       accessKeyId =
         accessKeyId ||
-        process.env.S3_ACCESS_KEY ||
+        process.env.S3_ACCESS_KEY?.trim() ||
+        process.env.PPE_MINIO_ROOT_USER?.trim() ||
         envConfig.s3?.accessKeyId ||
         envConfig.minio?.accessKeyId ||
+        r2Config.accessKeyId ||
         "minio_admin";
       secretAccessKey =
         secretAccessKey ||
-        process.env.S3_SECRET_KEY ||
+        process.env.S3_SECRET_KEY?.trim() ||
+        process.env.PPE_MINIO_ROOT_PASSWORD?.trim() ||
         envConfig.s3?.secretAccessKey ||
         envConfig.minio?.secretAccessKey ||
+        r2Config.secretAccessKey ||
         "minio_admin_secret";
     }
 
@@ -105,13 +115,20 @@ export class R2Service {
               ""
             ).trim();
     this.publicEndpoint = resolvedPublicEndpoint;
-    this.bucketName =
-      options?.bucketName ||
-      r2Config.bucketName ||
-      process.env.S3_BUCKET ||
-      envConfig.s3?.bucket ||
-      envConfig.minio?.bucketEvidences ||
-      "smart-ppe-evidence";
+    this.bucketName = isR2Mode
+      ? options?.bucketName ||
+        r2Config.bucketName ||
+        process.env.S3_BUCKET?.trim() ||
+        envConfig.s3?.bucket ||
+        envConfig.minio?.bucketEvidences ||
+        "smart-ppe-evidence"
+      : options?.bucketName ||
+        process.env.S3_BUCKET?.trim() ||
+        process.env.PPE_MINIO_BUCKET_EVIDENCES?.trim() ||
+        envConfig.s3?.bucket ||
+        envConfig.minio?.bucketEvidences ||
+        r2Config.bucketName ||
+        "smart-ppe-evidence";
 
     const isProduction = process.env.NODE_ENV === "production";
     const resolvedAccessKey = (accessKeyId || "").trim();

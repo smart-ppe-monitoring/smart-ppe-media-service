@@ -69,4 +69,48 @@ describe("GRP-P0-01 & GRP-P0-02: Media production env & MinIO public presignClie
       "https://smart-ppe-api.example.com/ppe-evidences/files/site-1/photo.webp",
     );
   });
+
+  it("prioritizes S3/MinIO bucket and credentials over R2 config when S3_ENDPOINT is explicitly configured", async () => {
+    const keys = [
+      "S3_ENDPOINT",
+      "S3_PUBLIC_ENDPOINT",
+      "S3_BUCKET",
+      "S3_ACCESS_KEY",
+      "S3_SECRET_KEY",
+      "PPE_MINIO_BUCKET_EVIDENCES",
+    ];
+    const snapshot: Record<string, string | undefined> = {};
+    for (const k of keys) snapshot[k] = process.env[k];
+
+    try {
+      process.env.S3_ENDPOINT = "http://ppe-minio:9000";
+      process.env.S3_PUBLIC_ENDPOINT = "http://localhost:9000";
+      process.env.S3_BUCKET = "ppe-evidences";
+      process.env.S3_ACCESS_KEY = "minio_explicit_user";
+      process.env.S3_SECRET_KEY = "minio_explicit_secret_key_value";
+
+      const service = new R2Service();
+      assert.equal(service.getEndpoint(), "http://ppe-minio:9000");
+      assert.equal(service.getPublicEndpoint(), "http://localhost:9000");
+      assert.equal(service.getBucketName(), "ppe-evidences");
+
+      const signed = await service.getPresignedUploadUrl(
+        "incidents/test.jpg",
+        "image/jpeg",
+        300,
+      );
+      assert.ok(
+        signed.startsWith("http://localhost:9000/ppe-evidences/incidents/test.jpg"),
+      );
+      assert.ok(signed.includes("minio_explicit_user"));
+    } finally {
+      for (const k of keys) {
+        if (snapshot[k] === undefined) {
+          delete process.env[k];
+        } else {
+          process.env[k] = snapshot[k];
+        }
+      }
+    }
+  });
 });
