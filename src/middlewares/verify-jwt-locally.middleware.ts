@@ -7,10 +7,8 @@ import {
   JWKS_CONSTANTS,
   JWT_PURPOSE,
 } from "../common/constants/jwt.constant";
-import {
-  jwtKeyService,
-  JwtKeyService,
-} from "../common/services/jwt-key.service";
+import { jwtKeyService } from "../common/services/jwt-key.service";
+import { defaultJwksResolver } from "../common/helpers/jwks.helper";
 import { jwtConfig } from "../config/jwt.config";
 import { extractTokenFromRequest } from "./auth.middleware";
 
@@ -37,58 +35,11 @@ export interface VerifyJwtLocallyOptions {
   autoRefreshOnUnknownKid?: boolean;
 }
 
-interface CachedKey {
-  pem: string;
-  expiresAt: number;
-}
-
-/**
- * Bộ nhớ đệm Public Keys trong RAM phục vụ decentralized verification
- * Key: kid (hoặc 'default'), Value: { pem, expiresAt }
- */
-const inMemoryKeyCache = new Map<string, CachedKey>();
-
-/**
- * SEC-36: Negative cache (tombstone) cho các kid không tồn tại trên remote JWKS
- * Key: kid, Value: expiresAt (thời điểm hết hạn cooldown)
- */
-const negativeKeyCache = new Map<string, number>();
-const NEGATIVE_CACHE_TTL_MS = 30_000; // 30 giây cooldown cho kid không hợp lệ
-
-/**
- * SEC-36: Giới hạn tần suất gọi remote JWKS (cooldown giữa các lần fetch toàn bộ keys)
- */
-let lastJwksFetchTime = 0;
-const JWKS_FETCH_COOLDOWN_MS = 10_000; // Tối thiểu 10 giây giữa 2 lần fetch từ xa
-
-/**
- * SEC-36: Single-flight in-flight promise deduplication
- */
-let inflightJwksPromise: Promise<void> | null = null;
-
 /**
  * Xóa cache (phục vụ testing hoặc manual invalidation)
  */
 export function clearJwtPublicKeyCache(): void {
-  inMemoryKeyCache.clear();
-  negativeKeyCache.clear();
-  lastJwksFetchTime = 0;
-  inflightJwksPromise = null;
-}
-
-function setNegativeCache(kid: string, ttlMs: number = NEGATIVE_CACHE_TTL_MS): void {
-  const MAX_NEGATIVE_ENTRIES = 500;
-  if (negativeKeyCache.size >= MAX_NEGATIVE_ENTRIES) {
-    const now = Date.now();
-    for (const [k, exp] of negativeKeyCache.entries()) {
-      if (exp <= now) negativeKeyCache.delete(k);
-    }
-    if (negativeKeyCache.size >= MAX_NEGATIVE_ENTRIES) {
-      const oldest = negativeKeyCache.keys().next().value;
-      if (oldest) negativeKeyCache.delete(oldest);
-    }
-  }
-  negativeKeyCache.set(kid, Date.now() + ttlMs);
+  defaultJwksResolver.clearCache();
 }
 
 interface AccessTokenClaims {
@@ -104,195 +55,35 @@ interface AccessTokenClaims {
 }
 
 /**
- * Lưu key vào RAM cache có giới hạn dung lượng tối đa và dọn dẹp expired (chống DoS / Memory Leak)
- */
-function setCachedKey(kid: string, pem: string, expiresAt: number): void {
-  const MAX_CACHE_ENTRIES = 100;
-  if (inMemoryKeyCache.size >= MAX_CACHE_ENTRIES) {
-    const now = Date.now();
-    for (const [k, val] of inMemoryKeyCache.entries()) {
-      if (val.expiresAt <= now) {
-        inMemoryKeyCache.delete(k);
-      }
-    }
-    if (inMemoryKeyCache.size >= MAX_CACHE_ENTRIES) {
-      const oldest = inMemoryKeyCache.keys().next().value;
-      if (oldest) inMemoryKeyCache.delete(oldest);
-    }
-  }
-  inMemoryKeyCache.set(kid, { pem, expiresAt });
-}
-
-/**
- * Nạp toàn bộ Public Keys từ JWKS Endpoint từ xa với timeout và caching
- */
-async function fetchAllKeysFromJwks(
-  jwksUri: string,
-  cacheTtlMs: number = JWKS_CONSTANTS.DEFAULT_CACHE_TTL_MS,
-): Promise<void> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-  try {
-    const response = await fetch(jwksUri, {
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-    });
-
-    // Cập nhật timestamp fetch ngay khi nhận response để kích hoạt cooldown
-    lastJwksFetchTime = Date.now();
-
-    if (!response.ok) {
-      throw new Error(
-        `JWKS HTTP error: ${response.status} ${response.statusText}`,
-      );
-    }
-
-    const data = (await response.json()) as {
-      keys?: Array<Record<string, unknown>>;
-    };
-    if (!data || !Array.isArray(data.keys) || data.keys.length === 0) {
-      throw new Error("JWKS endpoint trả về danh sách keys rỗng");
-    }
-
-    const now = Date.now();
-
-    // Lưu toàn bộ keys nhận được vào RAM cache
-    for (const key of data.keys) {
-      const currentKid = (key.kid as string) || JWKS_CONSTANTS.DEFAULT_KEY_ID;
-      try {
-        const pem = JwtKeyService.jwkToPem(key as any);
-        setCachedKey(currentKid, pem, now + cacheTtlMs);
-        negativeKeyCache.delete(currentKid);
-      } catch {
-        // Bỏ qua key không hợp lệ
-      }
-    }
-  } catch (err) {
-    // Ngay cả khi gặp lỗi mạng, thiết lập timestamp để ngăn chặn loop fetch liên tục
-    lastJwksFetchTime = Date.now();
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-/**
- * Nạp Public Key từ JWKS Endpoint từ xa với single-flight deduplication, cooldown và negative caching (SEC-36)
- */
-async function fetchPublicKeyFromJwks(
-  jwksUri: string,
-  kid?: string,
-  cacheTtlMs: number = JWKS_CONSTANTS.DEFAULT_CACHE_TTL_MS,
-): Promise<string> {
-  const targetKid = kid || JWKS_CONSTANTS.DEFAULT_KEY_ID;
-
-  // 1. Kiểm tra negative cache (tombstone)
-  const tombstoneUntil = negativeKeyCache.get(targetKid);
-  if (tombstoneUntil && tombstoneUntil > Date.now()) {
-    throw new Error(
-      `Public Key cho kid '${targetKid}' gần đây không tìm thấy (cooldown active)`,
-    );
-  }
-
-  // 2. Coalesce in-flight requests và kiểm tra cooldown
-  const now = Date.now();
-  const recentlyFetched = now - lastJwksFetchTime < JWKS_FETCH_COOLDOWN_MS;
-
-  if (!recentlyFetched) {
-    if (!inflightJwksPromise) {
-      inflightJwksPromise = fetchAllKeysFromJwks(jwksUri, cacheTtlMs).finally(
-        () => {
-          inflightJwksPromise = null;
-        },
-      );
-    }
-
-    try {
-      await inflightJwksPromise;
-    } catch (err) {
-      setNegativeCache(targetKid, 5000);
-      throw err;
-    }
-  }
-
-  // 3. Sau khi JWKS đã nạp (hoặc vừa nạp gần đây), kiểm tra inMemoryKeyCache
-  const cached = inMemoryKeyCache.get(targetKid);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.pem;
-  }
-
-  // 4. Nếu remote JWKS không có key này -> tombstone và ném lỗi
-  setNegativeCache(targetKid, NEGATIVE_CACHE_TTL_MS);
-  throw new Error(`Không tìm thấy Public Key phù hợp với kid: '${targetKid}'`);
-}
-
-/**
- * Lấy Public Key từ cache hoặc fetch nếu hết hạn / chưa có
+ * Lấy Public Key qua resolver dùng chung (@smart-ppe/common jwks.helper):
+ * cache theo kid, cooldown 10s, single-flight, negative cache có giới hạn.
  */
 async function getPublicKey(
   options: VerifyJwtLocallyOptions,
   kid?: string,
 ): Promise<string> {
-  // 1. Nếu có publicKey tĩnh được cấu hình thủ công (Offline Mode)
   if (options.publicKey) {
     return options.publicKey;
   }
 
-  const cacheKey = kid || JWKS_CONSTANTS.DEFAULT_KEY_ID;
-  const cached = inMemoryKeyCache.get(cacheKey);
-
-  // 2. Nếu có trong RAM và chưa hết hạn TTL 24h
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.pem;
-  }
-
   const jwksUri = options.jwksUri || jwtConfig.authJwksUrl;
-
-  // 3. Nếu có cấu hình JWKS URL: fetch từ remote endpoint
   if (jwksUri) {
     try {
-      return await fetchPublicKeyFromJwks(
-        jwksUri,
-        kid,
-        options.cacheTtlMs ?? JWKS_CONSTANTS.DEFAULT_CACHE_TTL_MS,
-      );
+      return await defaultJwksResolver.resolveKey(jwksUri, kid);
     } catch (err) {
-      // Nếu có cache cũ dù đã hết hạn thì fallback dùng tạm
-      if (cached) {
-        return cached.pem;
-      }
-      // Nếu options không chỉ định jwksUri riêng mà dùng jwtConfig.authJwksUrl từ env,
-      // fallback an toàn về local JwtKeyService nếu local key khớp với kid
+      // Dùng JWKS URL từ env: fallback local JwtKeyService nếu kid khớp khóa local
       if (!options.jwksUri) {
         const localKeyId = jwtKeyService.getKeyId();
-        if (
-          !kid ||
-          kid === localKeyId ||
-          kid === JWKS_CONSTANTS.DEFAULT_KEY_ID
-        ) {
-          const localPem = jwtKeyService.getPublicKeyPem();
-          setCachedKey(
-            cacheKey,
-            localPem,
-            Date.now() +
-              (options.cacheTtlMs ?? JWKS_CONSTANTS.DEFAULT_CACHE_TTL_MS),
-          );
-          return localPem;
+        if (!kid || kid === localKeyId || kid === JWKS_CONSTANTS.DEFAULT_KEY_ID) {
+          return jwtKeyService.getPublicKeyPem();
         }
       }
       throw err;
     }
   }
 
-  // 4. Fallback về local JwtKeyService trong môi trường monolith
-  const localPem = jwtKeyService.getPublicKeyPem();
-  setCachedKey(
-    cacheKey,
-    localPem,
-    Date.now() + (options.cacheTtlMs ?? JWKS_CONSTANTS.DEFAULT_CACHE_TTL_MS),
-  );
-  return localPem;
+  // Fallback về local JwtKeyService trong môi trường monolith
+  return jwtKeyService.getPublicKeyPem();
 }
 
 /**
@@ -403,19 +194,13 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
         }) as AccessTokenClaims;
       } catch (verifyErr) {
         const jwksUri = options.jwksUri || jwtConfig.authJwksUrl;
-        // SEC-36: Chỉ refresh nếu có kid/jwksUri và cooldown đã qua, tránh double fetch lặp lại ngay lập tức
-        if (
-          kid &&
-          autoRefreshOnUnknownKid &&
-          jwksUri &&
-          Date.now() - lastJwksFetchTime >= JWKS_FETCH_COOLDOWN_MS
-        ) {
+        // SEC-36: forceRefresh qua resolver dùng chung (tự tôn trọng cooldown 10s)
+        if (kid && autoRefreshOnUnknownKid && jwksUri) {
           try {
-            inMemoryKeyCache.delete(kid);
-            const refreshedKey = await fetchPublicKeyFromJwks(
+            const refreshedKey = await defaultJwksResolver.resolveKey(
               jwksUri,
               kid,
-              options.cacheTtlMs ?? JWKS_CONSTANTS.DEFAULT_CACHE_TTL_MS,
+              true,
             );
             payload = jwt.verify(token, refreshedKey, {
               algorithms: [JWT_ALGORITHM.RS256],

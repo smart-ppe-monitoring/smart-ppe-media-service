@@ -8,6 +8,7 @@
     "url": "git+https://github.com/smart-ppe-monitoring/smart-ppe-media-service.git"
   },
   "scripts": {
+    "sync:check": "node ../smart-ppe-shared-contracts/scripts/sync-common.mjs --check --service smart-ppe-media-service",
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
