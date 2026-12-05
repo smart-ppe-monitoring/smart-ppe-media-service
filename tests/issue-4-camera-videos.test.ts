@@ -1,0 +1,321 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { FileService } from "../src/modules/files/file.service";
+import { R2Service } from "../src/common/services/r2.service";
+import fileRouter from "../src/modules/files/file.route";
+import { registerFileOpenApi } from "../src/modules/files/file.openapi";
+import { buildOpenApiSpec } from "../src/config/openapi/openapi.registry";
+import { requireAnyPermission } from "../src/middlewares/permission.middleware";
+import { MEDIA_FOLDER, MEDIA_LIMITS } from "../src/common/constants/media.constant";
+import { PERMISSIONS } from "../src/common/constants/permission.constant";
+import { ROLES } from "../src/common/constants/role.constant";
+import { ERROR_CODE } from "../src/common/errors/error-code";
+import { AppError } from "../src/common/errors/app-error";
+
+const SITE_A = "01950000-0000-7000-8000-000000000a01";
+const SITE_B = "01950000-0000-7000-8000-000000000b02";
+const USER_ID = "01950000-0000-7000-8000-000000000u01";
+const FILE_ID = "01950000-0000-7000-8000-000000000f01";
+const PUBLIC_API_ENDPOINT = "https://smart-ppe-api.eastasia.cloudapp.azure.com";
+
+function createInMemoryMediaService(opts?: {
+  publicEndpoint?: string;
+  bucketName?: string;
+  headResult?: { exists: boolean; size: number; contentType?: string };
+  headBytes?: Buffer;
+}) {
+  const store = new Map<string, any>();
+  const r2 = new R2Service({
+    endpoint: "http://ppe-minio:9000",
+    publicEndpoint: opts?.publicEndpoint ?? PUBLIC_API_ENDPOINT,
+    bucketName: opts?.bucketName ?? "ppe-evidences",
+    forcePathStyle: true,
+    accessKeyId: "test_access_key",
+    secretAccessKey: "test_secret_key",
+  });
+
+  if (opts?.headResult !== undefined) {
+    (r2 as any).headObject = async () => opts.headResult;
+  }
+  if (opts?.headBytes !== undefined) {
+    (r2 as any).getObjectHeadBytes = async () => opts.headBytes;
+  }
+
+  const repo: any = {
+    create: async (data: any) => {
+      const rec = {
+        id: FILE_ID,
+        ...data,
+        isConfirmed: false,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      store.set(rec.id, rec);
+      return rec;
+    },
+    findById: async (id: string) => store.get(id) ?? null,
+    confirmUpload: async (id: string, finalSize?: number) => {
+      const existing = store.get(id);
+      const updated = { ...existing, size: finalSize, isConfirmed: true };
+      store.set(id, updated);
+      return updated;
+    },
+    createAuditLog: async () => ({}),
+  };
+
+  const bus: any = { publish: async () => ({ id: "evt-1" }) };
+  const service = new FileService(repo, r2, bus, {} as any);
+  return { service, store, r2 };
+}
+
+describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamUrl", () => {
+  it("(a) rejects user with only FILE_UPLOAD (403 FORBIDDEN) on folder='camera-videos', while permitting 'general'", async () => {
+    const { service, store } = createInMemoryMediaService();
+
+    await assert.rejects(
+      () =>
+        service.requestUploadUrl(
+          {
+            fileName: "cam01.mp4",
+            mimeType: "video/mp4",
+            size: 15 * 1024 * 1024,
+            folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+            siteId: SITE_A,
+          },
+          USER_ID,
+          [PERMISSIONS.FILE_UPLOAD],
+          undefined,
+          ROLES.SAFETY_OFFICER,
+          { siteId: SITE_A, siteIds: [SITE_A] },
+        ),
+      (err: any) => err instanceof AppError && err.statusCode === 403 && err.code === ERROR_CODE.FORBIDDEN,
+    );
+    assert.equal(store.size, 0);
+
+    const generalRes = await service.requestUploadUrl(
+      {
+        fileName: "snapshot.jpg",
+        mimeType: "image/jpeg",
+        size: 1024,
+        folder: MEDIA_FOLDER.GENERAL,
+        siteId: SITE_A,
+      },
+      USER_ID,
+      [PERMISSIONS.FILE_UPLOAD],
+      undefined,
+      ROLES.SAFETY_OFFICER,
+      { siteId: SITE_A, siteIds: [SITE_A] },
+    );
+    assert.equal(generalRes.isPublic, false);
+    assert.ok(generalRes.bucketKey.startsWith(`${MEDIA_FOLDER.GENERAL}/${USER_ID}/`));
+  });
+
+  it("(b) rejects non-MP4 mimeType, non-.mp4 extension, and files > 100MB in folder='camera-videos' with 400 VALIDATION_ERROR", async () => {
+    const { service } = createInMemoryMediaService();
+    const invalidCases = [
+      { fileName: "cam.webm", mimeType: "video/webm", size: 1024 },
+      { fileName: "photo.png", mimeType: "image/png", size: 1024 },
+      { fileName: "cam.mov", mimeType: "video/mp4", size: 1024 },
+      { fileName: "cam.avi", mimeType: "video/mp4", size: 1024 },
+      { fileName: "huge.mp4", mimeType: "video/mp4", size: MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_BYTES + 1 },
+    ];
+
+    for (const payload of invalidCases) {
+      await assert.rejects(
+        () =>
+          service.requestUploadUrl(
+            { ...payload, folder: MEDIA_FOLDER.CAMERA_VIDEOS, siteId: SITE_A },
+            USER_ID,
+            [PERMISSIONS.PPE_CAMERA_MANAGE],
+            undefined,
+            ROLES.SAFETY_MANAGER,
+            { siteId: SITE_A, siteIds: [SITE_A] },
+          ),
+        (err: any) =>
+          err instanceof AppError && err.statusCode === 400 && err.code === ERROR_CODE.VALIDATION_ERROR,
+        `Should reject ${JSON.stringify(payload)}`,
+      );
+    }
+  });
+
+  it("(c) forces isPublic=true even when client sends isPublic=false, omits userId from bucketKey, and enforces site tenancy", async () => {
+    const { service, store } = createInMemoryMediaService();
+
+    // Unassigned site -> 403 FORBIDDEN
+    await assert.rejects(
+      () =>
+        service.requestUploadUrl(
+          {
+            fileName: "Site Cam #1.mp4",
+            mimeType: "video/mp4",
+            size: 20 * 1024 * 1024,
+            folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+            siteId: SITE_B,
+            isPublic: false,
+          },
+          USER_ID,
+          [PERMISSIONS.PPE_CAMERA_MANAGE],
+          undefined,
+          ROLES.SAFETY_MANAGER,
+          { siteId: SITE_A, siteIds: [SITE_A] },
+        ),
+      (err: any) => err instanceof AppError && err.statusCode === 403 && err.code === ERROR_CODE.FORBIDDEN,
+    );
+
+    const res = await service.requestUploadUrl(
+      {
+        fileName: "Site Cam #1.mp4",
+        mimeType: "video/mp4",
+        size: 20 * 1024 * 1024,
+        folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+        siteId: SITE_A,
+        isPublic: false,
+      },
+      USER_ID,
+      [PERMISSIONS.PPE_CAMERA_MANAGE],
+      undefined,
+      ROLES.SAFETY_MANAGER,
+      { siteId: SITE_A, siteIds: [SITE_A] },
+    );
+
+    assert.equal(res.isPublic, true);
+    assert.ok(res.bucketKey.startsWith(`${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_A}/`));
+    assert.ok(res.bucketKey.endsWith("_site-cam-1.mp4"));
+    assert.equal(res.bucketKey.includes(USER_ID), false);
+    assert.ok(res.uploadUrl.startsWith(`${PUBLIC_API_ENDPOINT}/ppe-evidences/${res.bucketKey}`));
+    assert.equal(store.get(FILE_ID)?.isPublic, true);
+  });
+
+  it("(d) confirm returns HTTPS url starting with <S3_PUBLIC_ENDPOINT>/ppe-evidences/camera-videos/ and validates MP4 ftyp magic bytes", async () => {
+    const validMp4Head = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d,
+    ]);
+    const validCtx = createInMemoryMediaService({
+      headResult: { exists: true, size: 12 * 1024 * 1024, contentType: "video/mp4" },
+      headBytes: validMp4Head,
+    });
+
+    await validCtx.service.requestUploadUrl(
+      {
+        fileName: "yard-demo.mp4",
+        mimeType: "video/mp4",
+        size: 12 * 1024 * 1024,
+        folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+        siteId: SITE_A,
+        isPublic: false,
+      },
+      USER_ID,
+      [PERMISSIONS.PPE_CAMERA_MANAGE],
+      undefined,
+      ROLES.SAFETY_MANAGER,
+      { siteId: SITE_A, siteIds: [SITE_A] },
+    );
+
+    const confirmed = await validCtx.service.confirmUpload(
+      FILE_ID,
+      {},
+      USER_ID,
+      [PERMISSIONS.PPE_CAMERA_MANAGE],
+      undefined,
+      ROLES.SAFETY_MANAGER,
+      { siteId: SITE_A, siteIds: [SITE_A] },
+    );
+    assert.equal(confirmed.isConfirmed, true);
+    assert.equal(confirmed.isPublic, true);
+    assert.ok(
+      confirmed.url?.startsWith(`${PUBLIC_API_ENDPOINT}/ppe-evidences/${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_A}/`),
+      confirmed.url,
+    );
+    assert.ok(confirmed.url?.endsWith("_yard-demo.mp4"));
+
+    // Disguised HTML/text bytes with video/mp4 Content-Type must be rejected on confirm
+    const spoofCtx = createInMemoryMediaService({
+      headResult: { exists: true, size: 128, contentType: "video/mp4" },
+      headBytes: Buffer.from("not-an-mp4-container-payload"),
+    });
+    await spoofCtx.service.requestUploadUrl(
+      {
+        fileName: "fake.mp4",
+        mimeType: "video/mp4",
+        folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+        siteId: SITE_A,
+      },
+      USER_ID,
+      [PERMISSIONS.PPE_CAMERA_MANAGE],
+      undefined,
+      ROLES.SAFETY_MANAGER,
+      { siteId: SITE_A, siteIds: [SITE_A] },
+    );
+    await assert.rejects(
+      () =>
+        spoofCtx.service.confirmUpload(
+          FILE_ID,
+          {},
+          USER_ID,
+          [PERMISSIONS.PPE_CAMERA_MANAGE],
+          undefined,
+          ROLES.SAFETY_MANAGER,
+          { siteId: SITE_A, siteIds: [SITE_A] },
+        ),
+      (err: any) =>
+        err instanceof AppError && err.statusCode === 400 && err.code === ERROR_CODE.VALIDATION_ERROR,
+    );
+  });
+
+  it("blocks PPE_CAMERA_MANAGE-only user from general folder, blocks upload-image into camera-videos, allows route guard & builds OpenAPI spec", async () => {
+    const { service } = createInMemoryMediaService();
+
+    // PPE_CAMERA_MANAGE-only cannot upload into private/general folders via route pass-through
+    await assert.rejects(
+      () =>
+        service.requestUploadUrl(
+          { fileName: "doc.pdf", mimeType: "application/pdf", folder: MEDIA_FOLDER.GENERAL },
+          USER_ID,
+          [PERMISSIONS.PPE_CAMERA_MANAGE],
+          undefined,
+          ROLES.SAFETY_OFFICER,
+        ),
+      (err: any) => err instanceof AppError && err.statusCode === 403 && err.code === ERROR_CODE.FORBIDDEN,
+    );
+
+    // Direct upload-image rejects camera-videos folder
+    await assert.rejects(
+      () =>
+        service.uploadAndProcessImage(
+          { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), originalname: "a.png", mimetype: "image/png", size: 4 },
+          { folder: MEDIA_FOLDER.CAMERA_VIDEOS, isPublic: true },
+          USER_ID,
+          [PERMISSIONS.FILE_MANAGE],
+          undefined,
+          ROLES.ADMIN,
+        ),
+      (err: any) =>
+        err instanceof AppError && err.statusCode === 400 && err.code === ERROR_CODE.VALIDATION_ERROR,
+    );
+
+    // Route middleware permits PPE_CAMERA_MANAGE on /upload-url & /:id/confirm
+    const mw = requireAnyPermission(
+      PERMISSIONS.FILE_UPLOAD,
+      PERMISSIONS.FILE_MANAGE,
+      PERMISSIONS.PPE_CAMERA_MANAGE,
+    );
+    let err: any;
+    mw({ user: { id: USER_ID, role: ROLES.SAFETY_OFFICER, permissions: [PERMISSIONS.PPE_CAMERA_MANAGE] } } as any, {} as any, (e?: any) => {
+      err = e;
+    });
+    assert.equal(err, undefined);
+
+    const uploadLayer = (fileRouter as any).stack.find(
+      (l: any) => l.route?.path === "/upload-url" && l.route?.methods?.post,
+    );
+    assert.ok(uploadLayer);
+
+    // OpenAPI spec generates cleanly and documents camera-videos
+    registerFileOpenApi();
+    const spec = buildOpenApiSpec();
+    const uploadDesc = spec.paths?.["/files/upload-url"]?.post?.description || "";
+    const confirmDesc = spec.paths?.["/files/{id}/confirm"]?.post?.description || "";
+    assert.ok(uploadDesc.includes(MEDIA_FOLDER.CAMERA_VIDEOS));
+    assert.ok(confirmDesc.includes("camera-videos"));
+  });
+});

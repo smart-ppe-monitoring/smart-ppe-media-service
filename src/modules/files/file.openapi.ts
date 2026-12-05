@@ -29,20 +29,35 @@ export function registerFileOpenApi(): void {
       .uuid()
       .nullable()
       .openapi({ example: "01923456-789a-7bc0-8123-456789abcdef" }),
+    siteId: z
+      .string()
+      .uuid()
+      .nullable()
+      .optional()
+      .openapi({ example: "01923456-789a-7bc0-8123-456789abcde0" }),
     originalName: z.string().openapi({ example: "invoice-2026.pdf" }),
     fileName: z.string().openapi({ example: "invoice-2026_01923456.pdf" }),
     mimeType: z.string().openapi({ example: "application/pdf" }),
     size: z.number().int().openapi({ example: 1048576 }),
     bucketKey: z
       .string()
-      .openapi({ example: "documents/user-id/uuid_invoice-2026.pdf" }),
-    folder: z.string().openapi({ example: "documents" }),
+      .openapi({ example: "camera-videos/site-id/uuid_demo.mp4" }),
+    folder: z.string().openapi({
+      example: "camera-videos",
+      description:
+        "Thư mục phân loại: 'general', 'images', 'avatars', 'thumbnails', hoặc 'camera-videos' (chỉ prefix 'camera-videos/' được phép đọc công khai ẩn danh để làm Camera streamUrl; các thư mục/chứng cứ khác luôn private).",
+    }),
     isPublic: z.boolean().openapi({ example: false }),
     isConfirmed: z.boolean().openapi({ example: true }),
     url: z
       .string()
       .optional()
-      .openapi({ example: "https://cdn.example.com/documents/..." }),
+      .openapi({
+        example:
+          "https://smart-ppe-api.example.com/ppe-evidences/camera-videos/site-id/uuid_demo.mp4",
+        description:
+          "URL HTTPS công khai trả về sau confirm khi isPublic=true. Lưu ý: trên MinIO bucket 'ppe-evidences', chỉ duy nhất prefix 'camera-videos/' cho phép HTTP GET không kèm chữ ký để làm streamUrl cho camera & AI Service (smart-ppe-infra#6); mọi tiền tố khác vẫn trả 403 nếu truy cập ẩn danh.",
+      }),
     metadata: z.record(z.unknown()).optional().nullable(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
@@ -64,6 +79,8 @@ export function registerFileOpenApi(): void {
     tags: ["Files & Media Storage"],
     summary:
       "Xin Presigned Upload URL để tải tệp trực tiếp lên S3/R2 (Yêu cầu đăng nhập)",
+    description:
+      "Hỗ trợ tối đa 100MB qua Presigned PUT URL. Riêng khi truyền folder='camera-videos': yêu cầu quyền PPE_CAMERA_MANAGE, FILE_MANAGE hoặc role ADMIN; chỉ chấp nhận định dạng video/mp4 (.mp4), bắt buộc gắn công trường hợp lệ, tự động ép isPublic=true và sinh bucketKey dạng 'camera-videos/<siteId>/<uuidv7>_<name>.mp4' để dùng làm streamUrl công khai cho Camera/AI Service.",
     security: [{ BearerAuth: [] }],
     request: {
       body: {
@@ -97,9 +114,13 @@ export function registerFileOpenApi(): void {
       },
       400: {
         description:
-          "Dữ liệu không hợp lệ hoặc định dạng/dung lượng tệp bị từ chối",
+          "Dữ liệu không hợp lệ hoặc định dạng/dung lượng tệp bị từ chối (camera-videos chỉ nhận .mp4 <= 100MB)",
       },
       401: { description: "Chưa xác thực" },
+      403: {
+        description:
+          "Không đủ quyền (folder='camera-videos' đòi hỏi PPE_CAMERA_MANAGE/FILE_MANAGE/ADMIN) hoặc sai phạm vi siteId",
+      },
     },
   });
 
@@ -109,6 +130,8 @@ export function registerFileOpenApi(): void {
     path: "/files/{id}/confirm",
     tags: ["Files & Media Storage"],
     summary: "Xác nhận đã tải tệp lên S3/R2 thành công",
+    description:
+      "Xác thực tệp đã tồn tại trên MinIO/S3, kiểm tra kích thước thực tế (<= 100MB), Content-Type và magic bytes (kể cả ftyp đối với video/mp4). Khi isPublic=true (như folder 'camera-videos'), trả về trường data.url HTTPS công khai sẵn sàng gán vào Camera.streamUrl (chỉ prefix camera-videos/ cho phép GET ẩn danh).",
     security: [{ BearerAuth: [] }],
     request: {
       params: fileIdParamSchema,

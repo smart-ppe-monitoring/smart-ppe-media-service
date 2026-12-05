@@ -27,12 +27,16 @@ import {
 const router = Router();
 const controller = new FileController();
 
-// 1. Xin presigned upload URL (yêu cầu đăng nhập và có quyền FILE_UPLOAD hoặc FILE_MANAGE)
+// 1. Xin presigned upload URL (yêu cầu đăng nhập và có quyền FILE_UPLOAD, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho folder camera-videos)
 router.post(
   "/upload-url",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_UPLOAD, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_UPLOAD,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(requestUploadUrlSchema),
   controller.requestUploadUrl,
 );
@@ -60,12 +64,16 @@ router.post(
   controller.cleanupOrphanFiles,
 );
 
-// 4. Xác nhận đã upload file lên S3/R2 thành công (yêu cầu quyền FILE_UPLOAD hoặc FILE_MANAGE - SEC-28)
+// 4. Xác nhận đã upload file lên S3/R2 thành công (yêu cầu quyền FILE_UPLOAD, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho folder camera-videos - SEC-28)
 router.post(
   "/:id/confirm",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_UPLOAD, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_UPLOAD,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(fileIdParamSchema, "params"),
   validate(confirmUploadSchema),
   controller.confirmUpload,

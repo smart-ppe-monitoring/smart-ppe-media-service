@@ -42,6 +42,9 @@ import {
   IMAGE_FORMAT,
   MEDIA_FOLDER,
   MEDIA_LIMITS,
+  CAMERA_VIDEO_FALLBACK_SCOPE,
+  ALLOWED_CAMERA_VIDEO_MIME_TYPES,
+  ALLOWED_CAMERA_VIDEO_EXTENSIONS,
 } from "../../common/constants/media.constant";
 
 export interface FileSiteContext {
@@ -284,6 +287,7 @@ export class FileService {
               buffer[3] === 0x2a))
         );
       case "image/avif":
+      case "video/mp4":
         return (
           buffer.length >= 12 &&
           buffer.subarray(4, 8).toString("ascii") === "ftyp"
@@ -314,16 +318,39 @@ export class FileService {
     role?: string,
     siteContext?: FileSiteContext,
   ): Promise<UploadUrlResponseDto> {
-    // Kiểm tra quyền FILE_UPLOAD nếu là người dùng đã đăng nhập (SEC-30: hỗ trợ vai trò ADMIN)
-    if (userId) {
+    const rawFolder = (data.folder || MEDIA_FOLDER.GENERAL).trim();
+    const isCameraVideosFolder =
+      rawFolder.toLowerCase() === MEDIA_FOLDER.CAMERA_VIDEOS;
+    const folder = isCameraVideosFolder
+      ? MEDIA_FOLDER.CAMERA_VIDEOS
+      : rawFolder;
+
+    // Kiểm tra quyền tải lên theo thư mục đích (camera-videos đòi PPE_CAMERA_MANAGE/FILE_MANAGE/ADMIN)
+    if (isCameraVideosFolder) {
+      const userPermissions = await this.resolveEffectivePermissions(
+        userId,
+        permissions,
+        role,
+      );
+      const canUploadCameraVideo =
+        this.isGlobalAdmin(role) ||
+        userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) ||
+        userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+      if (!canUploadCameraVideo) {
+        throw new AppError(
+          "Bạn không có quyền tải video nguồn camera vào thư mục công khai (yêu cầu quyền PPE_CAMERA_MANAGE hoặc FILE_MANAGE)",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    } else if (userId) {
       const userPermissions = await this.resolveEffectivePermissions(
         userId,
         permissions,
         role,
       );
       const canUpload =
-        role === ROLES.ADMIN ||
-        role === "ADMIN" ||
+        this.isGlobalAdmin(role) ||
         userPermissions.includes(PERMISSIONS.FILE_UPLOAD) ||
         userPermissions.includes(PERMISSIONS.FILE_MANAGE);
       if (!canUpload) {
@@ -336,15 +363,34 @@ export class FileService {
     }
 
     this.assertRequestedSiteAllowed(data.siteId, role, siteContext);
+    const allowedSiteIdsForDefault = this.getAllowedSiteIds(siteContext);
+    if (
+      isCameraVideosFolder &&
+      !this.isGlobalAdmin(role) &&
+      siteContext !== undefined &&
+      !data.siteId &&
+      allowedSiteIdsForDefault.length === 0
+    ) {
+      throw new AppError(
+        "Tài khoản chưa được phân công công trường để tải video camera",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
     const resolvedSiteId =
       data.siteId ??
       siteContext?.siteId ??
-      (siteContext?.siteIds?.length === 1 ? siteContext.siteIds[0] : null) ??
+      (allowedSiteIdsForDefault.length === 1
+        ? allowedSiteIdsForDefault[0]
+        : isCameraVideosFolder && allowedSiteIdsForDefault.length > 0
+          ? allowedSiteIdsForDefault[0]
+          : null) ??
       null;
 
-    // 1. Kiểm tra giới hạn dung lượng động
-    const maxFileSizeMb = 100;
-    const maxSizeBytes = maxFileSizeMb * 1024 * 1024;
+    // 1. Kiểm tra giới hạn dung lượng presigned (100MB)
+    const maxFileSizeMb = MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_MB;
+    const maxSizeBytes = MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_BYTES;
     if (data.size && data.size > maxSizeBytes) {
       throw new AppError(
         `Dung lượng tệp vượt quá giới hạn cấu hình cho phép (${maxFileSizeMb}MB)`,
@@ -363,6 +409,20 @@ export class FileService {
       );
     }
 
+    if (isCameraVideosFolder) {
+      const normalizedMime = data.mimeType.split(";")[0].trim().toLowerCase();
+      if (
+        !ALLOWED_CAMERA_VIDEO_MIME_TYPES.includes(normalizedMime as any) ||
+        !ALLOWED_CAMERA_VIDEO_EXTENSIONS.includes(fileExt as any)
+      ) {
+        throw new AppError(
+          "Thư mục 'camera-videos' chỉ chấp nhận tệp video MP4 (.mp4, MIME 'video/mp4')",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
     const allowedMimeTypes = [...DEFAULT_ALLOWED_MIME_TYPES];
     if (!this.isMimeTypeAllowed(data.mimeType, allowedMimeTypes)) {
       throw new AppError(
@@ -374,15 +434,36 @@ export class FileService {
 
     // 3. Thời gian sống của link upload
     const expiresIn = r2Config.presignedUrlExpiresIn;
+    const effectiveMimeType = isCameraVideosFolder
+      ? ALLOWED_CAMERA_VIDEO_MIME_TYPES[0]
+      : data.mimeType;
+    const effectiveIsPublic = isCameraVideosFolder
+      ? true
+      : (data.isPublic ?? false);
 
-    const sanitizedName = this.sanitizeFilename(data.fileName);
-    const folder = data.folder || "general";
-    const bucketKey = `${folder}/${userId || "anonymous"}/${uuidv7()}_${sanitizedName}`;
+    let storedFileName: string;
+    let bucketKey: string;
+    if (isCameraVideosFolder) {
+      const cleanVideoBase =
+        path
+          .basename(data.fileName, fileExt)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 80) || "video";
+      storedFileName = `${uuidv7()}_${cleanVideoBase}.mp4`;
+      const siteSegment = resolvedSiteId || CAMERA_VIDEO_FALLBACK_SCOPE;
+      bucketKey = `${MEDIA_FOLDER.CAMERA_VIDEOS}/${siteSegment}/${storedFileName}`;
+    } else {
+      storedFileName = this.sanitizeFilename(data.fileName);
+      bucketKey = `${folder}/${userId || "anonymous"}/${uuidv7()}_${storedFileName}`;
+    }
 
     // SEC-65: Generate S3 presigned URL before inserting database record to prevent orphan DB row leaks if S3 fails
     const uploadUrl = await this.r2Service.getPresignedUploadUrl(
       bucketKey,
-      data.mimeType,
+      effectiveMimeType,
       expiresIn,
     );
 
@@ -391,12 +472,12 @@ export class FileService {
         userId,
         siteId: resolvedSiteId,
         originalName: data.fileName,
-        fileName: sanitizedName,
-        mimeType: data.mimeType,
+        fileName: storedFileName,
+        mimeType: effectiveMimeType,
         size: data.size,
         bucketKey,
         folder,
-        isPublic: data.isPublic ?? false,
+        isPublic: effectiveIsPublic,
         metadata: (data.metadata ?? Prisma.JsonNull) as Prisma.InputJsonValue,
       });
 
@@ -443,7 +524,7 @@ export class FileService {
         details: {
           bucketKey,
           originalName: data.fileName,
-          isPublic: data.isPublic,
+          isPublic: effectiveIsPublic,
         },
         ipAddress: metadata?.ipAddress,
         userAgent: metadata?.userAgent,
@@ -493,16 +574,37 @@ export class FileService {
       permissions,
       role,
     );
+    const isCameraVideoFile = file.folder === MEDIA_FOLDER.CAMERA_VIDEOS;
+    if (
+      !isCameraVideoFile &&
+      !this.isGlobalAdmin(role) &&
+      userId &&
+      !userPermissions.includes(PERMISSIONS.FILE_UPLOAD) &&
+      !userPermissions.includes(PERMISSIONS.FILE_MANAGE)
+    ) {
+      throw new AppError(
+        "Bạn không có quyền xác nhận tệp ngoài thư mục camera-videos",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
     const canManageInScope = this.hasScopedFileManage(
       file.siteId,
       role,
       userPermissions,
       siteContext,
     );
+    const canManageCameraVideoInScope =
+      isCameraVideoFile &&
+      userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) &&
+      Boolean(
+        file.siteId && this.getAllowedSiteIds(siteContext).includes(file.siteId),
+      );
     // CRIT-01 Fix: File anonymous (userId === null) không được tự động match với caller; chỉ admin hoặc manager đúng site mới có thể xác nhận
     const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-    if (!isOwner && !canManageInScope) {
+    if (!isOwner && !canManageInScope && !canManageCameraVideoInScope) {
       throw new AppError(
         "Bạn không có quyền xác nhận tệp này",
         403,
@@ -529,8 +631,8 @@ export class FileService {
       );
     }
 
-    const maxFileSizeMb = 100;
-    const maxSizeBytes = maxFileSizeMb * 1024 * 1024;
+    const maxFileSizeMb = MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_MB;
+    const maxSizeBytes = MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_BYTES;
     if (actualSize > maxSizeBytes) {
       throw new AppError(
         `Dung lượng tệp thực tế (${Math.round(actualSize / 1024 / 1024)}MB) vượt quá giới hạn cấu hình cho phép (${maxFileSizeMb}MB)`,
@@ -976,6 +1078,15 @@ export class FileService {
       (siteContext?.siteIds?.length === 1 ? siteContext.siteIds[0] : null) ??
       null;
 
+    const folder = (options.folder || MEDIA_FOLDER.IMAGES).trim();
+    if (folder.toLowerCase() === MEDIA_FOLDER.CAMERA_VIDEOS) {
+      throw new AppError(
+        "Thư mục 'camera-videos' chỉ dành cho tệp video (.mp4) tải lên qua Presigned Upload URL",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new AppError(
         "Vui lòng cung cấp tệp ảnh hợp lệ",
@@ -993,7 +1104,6 @@ export class FileService {
       quality: options.quality || MEDIA_LIMITS.DEFAULT_QUALITY,
     });
 
-    const folder = options.folder || MEDIA_FOLDER.IMAGES;
     const ext = `.${processed.info.format}`;
     const cleanBasename = path
       .basename(file.originalname, path.extname(file.originalname))

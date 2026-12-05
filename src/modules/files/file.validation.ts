@@ -49,7 +49,10 @@ export const requestUploadUrlSchema = z.object({
     .number()
     .int()
     .nonnegative()
-    .max(104857600, "Kích thước tệp tối đa 100MB")
+    .max(
+      MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_BYTES,
+      `Kích thước tệp tối đa ${MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_MB}MB`,
+    )
     .optional()
     .default(0),
   folder: z
@@ -61,9 +64,18 @@ export const requestUploadUrlSchema = z.object({
     )
     .max(50, "Tên thư mục tối đa 50 ký tự")
     .optional()
-    .default("general"),
+    .default(MEDIA_FOLDER.GENERAL)
+    .describe(
+      "Thư mục lưu trữ (mặc định 'general'; dùng 'camera-videos' để upload .mp4 công khai cho streamUrl camera với quyền PPE_CAMERA_MANAGE/FILE_MANAGE)",
+    ),
   siteId: z.string().uuid("Site ID phải là UUID").optional(),
-  isPublic: z.boolean().optional().default(false),
+  isPublic: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "Tự động ép true nếu folder='camera-videos'; các thư mục khác mặc định false (private)",
+    ),
   metadata: z
     .record(z.union([z.string().max(500), z.number(), z.boolean()]))
     .refine((obj) => Object.keys(obj).length <= 20, {
@@ -73,7 +85,12 @@ export const requestUploadUrlSchema = z.object({
 });
 
 export const confirmUploadSchema = z.object({
-  size: z.number().int().nonnegative().max(104857600).optional(),
+  size: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_BYTES)
+    .optional(),
 });
 
 export const listFilesSchema = z.object({
