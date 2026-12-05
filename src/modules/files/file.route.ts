@@ -79,22 +79,30 @@ router.post(
   controller.confirmUpload,
 );
 
-// 5. Danh sách tệp tin (yêu cầu đăng nhập và có quyền FILE_READ hoặc FILE_MANAGE - MED-P0-01)
+// 5. Danh sách tệp tin (yêu cầu đăng nhập và có quyền FILE_READ, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho folder camera-videos)
 router.get(
   "/",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_READ,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(listFilesSchema, "query"),
   controller.findAll,
 );
 
-// 6. Lấy chi tiết thông tin tệp (yêu cầu đăng nhập và có quyền FILE_READ hoặc FILE_MANAGE - MED-P0-01)
+// 6. Lấy chi tiết thông tin tệp (yêu cầu đăng nhập và có quyền FILE_READ, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho camera-videos theo site)
 router.get(
   "/:id",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_READ,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(fileIdParamSchema, "params"),
   controller.findById,
 );
@@ -143,12 +151,16 @@ router.get(
   controller.downloadDirect,
 );
 
-// 11. Xóa tệp (yêu cầu đăng nhập và có quyền FILE_DELETE hoặc FILE_MANAGE)
+// 11. Xóa tệp (yêu cầu đăng nhập và có quyền FILE_DELETE, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho camera-videos theo site)
 router.delete(
   "/:id",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_DELETE, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_DELETE,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(fileIdParamSchema, "params"),
   controller.delete,
 );

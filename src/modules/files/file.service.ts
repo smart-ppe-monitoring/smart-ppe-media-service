@@ -130,10 +130,25 @@ export class FileService {
     return allowedSiteIds.includes(fileSiteId);
   }
 
+  private isCameraManageOnly(
+    userPermissions: string[],
+    role?: string,
+  ): boolean {
+    if (this.isGlobalAdmin(role)) {
+      return false;
+    }
+    return (
+      userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) &&
+      !userPermissions.includes(PERMISSIONS.FILE_READ) &&
+      !userPermissions.includes(PERMISSIONS.FILE_MANAGE)
+    );
+  }
+
   private assertReadPermission(
     userId?: string,
     permissions?: string[],
     role?: string,
+    allowCameraManage = false,
   ): void {
     if (!userId || this.isGlobalAdmin(role)) {
       return;
@@ -142,7 +157,8 @@ export class FileService {
       Array.isArray(permissions) &&
       permissions.length > 0 &&
       !permissions.includes(PERMISSIONS.FILE_READ) &&
-      !permissions.includes(PERMISSIONS.FILE_MANAGE)
+      !permissions.includes(PERMISSIONS.FILE_MANAGE) &&
+      !(allowCameraManage && permissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE))
     ) {
       throw new AppError(
         "Bạn không có quyền đọc tệp tin",
@@ -719,11 +735,56 @@ export class FileService {
     metadata?: { ipAddress?: string; userAgent?: string },
     siteContext?: FileSiteContext,
   ): Promise<FileResponseDto> {
-    this.assertReadPermission(userId, permissions, role);
+    this.assertReadPermission(userId, permissions, role, true);
 
     const file = await this.repository.findById(id);
     if (!file) {
       throw new AppError("Tệp không tồn tại", 404, ERROR_CODE.FILE_NOT_FOUND);
+    }
+
+    const userPermissions = await this.resolveEffectivePermissions(
+      userId,
+      permissions,
+      role,
+    );
+    const canManageAll = this.isGlobalAdmin(role);
+    const cameraManageOnly = this.isCameraManageOnly(userPermissions, role);
+    const allowedSiteIds = this.getAllowedSiteIds(siteContext);
+    const hasSiteAccess = Boolean(
+      file.siteId && allowedSiteIds.includes(file.siteId),
+    );
+    const canManageInScope = this.hasScopedFileManage(
+      file.siteId,
+      role,
+      userPermissions,
+      siteContext,
+    );
+    const canManageCameraVideoInScope =
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+      userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) &&
+      hasSiteAccess;
+
+    if (cameraManageOnly && !canManageCameraVideoInScope) {
+      throw new AppError(
+        "Bạn không có quyền truy cập tệp tin này",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    // SEC: camera-videos có isPublic=true để AI/browser phát qua MinIO, nhưng metadata API
+    // luôn phải khóa phạm vi công trường (siteId IN allowedSiteIds) với mọi caller không phải ADMIN/FILE_MANAGE.
+    if (
+      !canManageAll &&
+      !canManageInScope &&
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+      !hasSiteAccess
+    ) {
+      throw new AppError(
+        "Bạn không có quyền truy cập video camera của công trường khác",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
     }
 
     // SEC-55: Enforce isConfirmed verification and strict ownership check
@@ -737,20 +798,9 @@ export class FileService {
         );
       }
 
-      const userPermissions = await this.resolveEffectivePermissions(
-        userId,
-        permissions,
-        role,
-      );
-      const canManageInScope = this.hasScopedFileManage(
-        file.siteId,
-        role,
-        userPermissions,
-        siteContext,
-      );
       const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageInScope) {
+      if (!isOwner && !canManageInScope && !canManageCameraVideoInScope) {
         throw new AppError(
           "Tệp chưa được xác nhận hoàn tất tải lên",
           400,
@@ -768,20 +818,9 @@ export class FileService {
         );
       }
 
-      const userPermissions = await this.resolveEffectivePermissions(
-        userId,
-        permissions,
-        role,
-      );
-      const canManageInScope = this.hasScopedFileManage(
-        file.siteId,
-        role,
-        userPermissions,
-        siteContext,
-      );
       const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageInScope) {
+      if (!isOwner && !canManageInScope && !canManageCameraVideoInScope) {
         throw new AppError(
           "Bạn không có quyền truy cập tệp riêng tư này",
           403,
@@ -909,7 +948,7 @@ export class FileService {
     role?: string,
     siteContext?: FileSiteContext,
   ) {
-    this.assertReadPermission(userId, permissions, role);
+    this.assertReadPermission(userId, permissions, role, true);
     this.assertRequestedSiteAllowed(query.siteId, role, siteContext);
 
     const userPermissions = await this.resolveEffectivePermissions(
@@ -918,10 +957,40 @@ export class FileService {
       role,
     );
     const canManageAll = this.isGlobalAdmin(role);
+    const hasFileManage = userPermissions.includes(PERMISSIONS.FILE_MANAGE);
+    const cameraManageOnly = this.isCameraManageOnly(userPermissions, role);
+
+    if (cameraManageOnly && query.folder !== MEDIA_FOLDER.CAMERA_VIDEOS) {
+      throw new AppError(
+        "Bạn chỉ có quyền xem danh sách tệp trong thư mục camera-videos",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    const isScopedCameraVideoList =
+      !canManageAll &&
+      !hasFileManage &&
+      query.folder === MEDIA_FOLDER.CAMERA_VIDEOS;
+
+    const strictSiteOnly = cameraManageOnly || isScopedCameraVideoList;
+
     const allowedSiteIds =
-      !canManageAll && userPermissions.includes(PERMISSIONS.FILE_MANAGE)
+      !canManageAll && (hasFileManage || strictSiteOnly)
         ? this.getAllowedSiteIds(siteContext)
         : undefined;
+
+    if (strictSiteOnly && (!allowedSiteIds || allowedSiteIds.length === 0)) {
+      return {
+        data: [],
+        meta: {
+          page: query.page || 1,
+          limit: query.limit || 20,
+          total: 0,
+          totalPages: 0,
+        },
+      };
+    }
 
     const result =
       query.search?.trim() && typeof this.repository.searchFts === "function"
@@ -930,12 +999,14 @@ export class FileService {
             userId,
             canManageAll,
             allowedSiteIds,
+            strictSiteOnly,
           )
         : await this.repository.findAll(
             query,
             userId,
             canManageAll,
             allowedSiteIds,
+            strictSiteOnly,
           );
 
     const mappedData = result.data.map((file) => ({
@@ -975,13 +1046,24 @@ export class FileService {
       userPermissions,
       siteContext,
     );
+    const canDeleteCameraVideoInScope =
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+      userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) &&
+      Boolean(
+        file.siteId &&
+          this.getAllowedSiteIds(siteContext).includes(file.siteId),
+      );
     // SEC-20: Do not treat null actor and null uploader as matching. Explicitly require both IDs to match.
     const isOwner = Boolean(userId && file.userId && file.userId === userId);
     const hasDeletePermission = userPermissions.includes(
       PERMISSIONS.FILE_DELETE,
     );
 
-    if (!canManageInScope && (!isOwner || !hasDeletePermission)) {
+    if (
+      !canManageInScope &&
+      !canDeleteCameraVideoInScope &&
+      (!isOwner || !hasDeletePermission)
+    ) {
       throw new AppError(
         "Bạn không có quyền xóa tệp này",
         403,

@@ -143,6 +143,7 @@ export class FileRepository {
     currentUserId?: string,
     canManageAll = false,
     allowedSiteIds?: string[],
+    strictSiteOnly = false,
   ) {
     const {
       folder,
@@ -160,9 +161,17 @@ export class FileRepository {
     let userFilter: Prisma.FileRecordWhereInput = {};
     if (canManageAll) {
       if (userId) userFilter = { userId };
+    } else if (strictSiteOnly) {
+      const siteOnlyClause: Prisma.FileRecordWhereInput =
+        Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0
+          ? { siteId: { in: allowedSiteIds } }
+          : { siteId: { in: [] } };
+      userFilter = userId
+        ? { AND: [siteOnlyClause, { userId }] }
+        : siteOnlyClause;
     } else if (Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0) {
       const orClauses: Prisma.FileRecordWhereInput[] = [
-        { isPublic: true },
+        { isPublic: true, folder: { not: MEDIA_FOLDER.CAMERA_VIDEOS } },
         { siteId: { in: allowedSiteIds } },
       ];
       if (currentUserId) {
@@ -172,9 +181,13 @@ export class FileRepository {
         ? { AND: [{ OR: orClauses }, { userId }] }
         : { OR: orClauses };
     } else {
+      const nonCameraPublic: Prisma.FileRecordWhereInput = {
+        isPublic: true,
+        folder: { not: MEDIA_FOLDER.CAMERA_VIDEOS },
+      };
       userFilter = currentUserId
-        ? { OR: [{ userId: currentUserId }, { isPublic: true }] }
-        : { isPublic: true };
+        ? { OR: [{ userId: currentUserId }, nonCameraPublic] }
+        : nonCameraPublic;
     }
 
     const conditions: Prisma.FileRecordWhereInput[] = [
@@ -253,15 +266,28 @@ export class FileRepository {
     currentUserId?: string,
     canManageAll?: boolean,
     allowedSiteIds?: string[],
+    strictSiteOnly = false,
   ) {
     const search = query.search?.trim();
     if (!search) {
-      return this.findAll(query, currentUserId, canManageAll, allowedSiteIds);
+      return this.findAll(
+        query,
+        currentUserId,
+        canManageAll,
+        allowedSiteIds,
+        strictSiteOnly,
+      );
     }
 
     const tsQuery = buildTsQuery(search, "prefix");
     if (!tsQuery) {
-      return this.findAll(query, currentUserId, canManageAll, allowedSiteIds);
+      return this.findAll(
+        query,
+        currentUserId,
+        canManageAll,
+        allowedSiteIds,
+        strictSiteOnly,
+      );
     }
 
     const {
@@ -281,30 +307,50 @@ export class FileRepository {
       const validAllowedSites = (allowedSiteIds || []).filter((sid) =>
         isUuid(sid),
       );
-      // SEC-42: Validate UUID format to prevent PostgreSQL 22P02 syntax cast crashes on non-UUID subjects
-      if (currentUserId && isUuid(currentUserId)) {
+      if (strictSiteOnly) {
         if (validAllowedSites.length > 0) {
           whereConditions.push(
-            Prisma.sql`(f.is_public = true OR f.user_id = ${currentUserId}::uuid OR f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))}))`,
+            Prisma.sql`f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))})`,
+          );
+        } else {
+          whereConditions.push(Prisma.sql`1 = 0`);
+        }
+
+        if (query.userId) {
+          if (isUuid(query.userId)) {
+            whereConditions.push(Prisma.sql`f.user_id = ${query.userId}::uuid`);
+          } else {
+            whereConditions.push(Prisma.sql`1 = 0`);
+          }
+        }
+      } else {
+        // SEC-42: Validate UUID format to prevent PostgreSQL 22P02 syntax cast crashes on non-UUID subjects
+        if (currentUserId && isUuid(currentUserId)) {
+          if (validAllowedSites.length > 0) {
+            whereConditions.push(
+              Prisma.sql`((f.is_public = true AND f.folder <> ${MEDIA_FOLDER.CAMERA_VIDEOS}) OR f.user_id = ${currentUserId}::uuid OR f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))}))`,
+            );
+          } else {
+            whereConditions.push(
+              Prisma.sql`((f.is_public = true AND f.folder <> ${MEDIA_FOLDER.CAMERA_VIDEOS}) OR f.user_id = ${currentUserId}::uuid)`,
+            );
+          }
+        } else if (validAllowedSites.length > 0) {
+          whereConditions.push(
+            Prisma.sql`((f.is_public = true AND f.folder <> ${MEDIA_FOLDER.CAMERA_VIDEOS}) OR f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))}))`,
           );
         } else {
           whereConditions.push(
-            Prisma.sql`(f.is_public = true OR f.user_id = ${currentUserId}::uuid)`,
+            Prisma.sql`(f.is_public = true AND f.folder <> ${MEDIA_FOLDER.CAMERA_VIDEOS})`,
           );
         }
-      } else if (validAllowedSites.length > 0) {
-        whereConditions.push(
-          Prisma.sql`(f.is_public = true OR f.site_id IN (${Prisma.join(validAllowedSites.map((s) => Prisma.sql`${s}::uuid`))}))`,
-        );
-      } else {
-        whereConditions.push(Prisma.sql`f.is_public = true`);
-      }
 
-      if (query.userId && Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0) {
-        if (isUuid(query.userId)) {
-          whereConditions.push(Prisma.sql`f.user_id = ${query.userId}::uuid`);
-        } else {
-          whereConditions.push(Prisma.sql`1 = 0`);
+        if (query.userId && Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0) {
+          if (isUuid(query.userId)) {
+            whereConditions.push(Prisma.sql`f.user_id = ${query.userId}::uuid`);
+          } else {
+            whereConditions.push(Prisma.sql`1 = 0`);
+          }
         }
       }
     } else if (query.userId) {
@@ -410,7 +456,13 @@ export class FileRepository {
       console.warn(
         `[FileRepository] Full-Text Search query failed (${err?.code || err?.message}), falling back to standard findAll.`,
       );
-      return this.findAll(query, currentUserId, canManageAll, allowedSiteIds);
+      return this.findAll(
+        query,
+        currentUserId,
+        canManageAll,
+        allowedSiteIds,
+        strictSiteOnly,
+      );
     }
   }
 

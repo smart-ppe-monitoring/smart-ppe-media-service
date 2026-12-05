@@ -318,4 +318,199 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
     assert.ok(uploadDesc.includes(MEDIA_FOLDER.CAMERA_VIDEOS));
     assert.ok(confirmDesc.includes("camera-videos"));
   });
+
+  it("allows PPE_CAMERA_MANAGE to list/read/delete camera-videos in own site while blocking cross-site public camera-videos and other folders (403)", async () => {
+    const camVideoSiteA = {
+      id: "01950000-0000-7000-8000-000000000ca1",
+      userId: "01950000-0000-7000-8000-000000000u99",
+      siteId: SITE_A,
+      originalName: "site-a.mp4",
+      fileName: "site-a.mp4",
+      mimeType: "video/mp4",
+      size: 1024,
+      bucketKey: `${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_A}/site-a.mp4`,
+      folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+      isPublic: true,
+      isConfirmed: true,
+    };
+    const camVideoSiteB = {
+      ...camVideoSiteA,
+      id: "01950000-0000-7000-8000-000000000cb2",
+      siteId: SITE_B,
+      bucketKey: `${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_B}/site-b.mp4`,
+      isPublic: true,
+    };
+    const evidenceSiteA = {
+      ...camVideoSiteA,
+      id: "01950000-0000-7000-8000-000000000ea1",
+      folder: "evidences",
+      bucketKey: `evidences/${SITE_A}/snap.jpg`,
+      mimeType: "image/jpeg",
+      isPublic: true,
+    };
+
+    const records = new Map<string, any>([
+      [camVideoSiteA.id, camVideoSiteA],
+      [camVideoSiteB.id, camVideoSiteB],
+      [evidenceSiteA.id, evidenceSiteA],
+    ]);
+    const deletedIds: string[] = [];
+    let capturedStrictSiteOnly: boolean | undefined;
+    let capturedAllowedSiteIds: string[] | undefined;
+
+    const mockRepo: any = {
+      findById: async (id: string) => records.get(id) ?? null,
+      findAll: async (
+        _q: any,
+        _uid: any,
+        _canManageAll: boolean,
+        allowedSiteIds?: string[],
+        strictSiteOnly?: boolean,
+      ) => {
+        capturedAllowedSiteIds = allowedSiteIds;
+        capturedStrictSiteOnly = strictSiteOnly;
+        const rows = Array.from(records.values()).filter((r) => {
+          if (strictSiteOnly) {
+            return Boolean(r.siteId && allowedSiteIds?.includes(r.siteId) && r.folder === MEDIA_FOLDER.CAMERA_VIDEOS);
+          }
+          return true;
+        });
+        return {
+          data: rows,
+          meta: { page: 1, limit: 20, total: rows.length, totalPages: 1 },
+        };
+      },
+      searchFts: async (
+        _q: any,
+        _uid: any,
+        _canManageAll: boolean,
+        allowedSiteIds?: string[],
+        strictSiteOnly?: boolean,
+      ) => {
+        capturedAllowedSiteIds = allowedSiteIds;
+        capturedStrictSiteOnly = strictSiteOnly;
+        return {
+          data: [camVideoSiteA],
+          meta: { page: 1, limit: 20, total: 1, totalPages: 1 },
+        };
+      },
+      delete: async (id: string) => {
+        deletedIds.push(id);
+        return records.get(id);
+      },
+      createAuditLog: async () => ({}),
+    };
+    const mockR2: any = {
+      getPublicUrl: (key: string) => `${PUBLIC_API_ENDPOINT}/ppe-evidences/${key}`,
+    };
+    const service = new FileService(mockRepo, mockR2, { publish: async () => ({}) } as any, {} as any);
+    const siteACtx = { siteId: SITE_A, siteIds: [SITE_A] };
+    const camMgrPerms = [PERMISSIONS.PPE_CAMERA_MANAGE];
+
+    // 1. Route middlewares allow PPE_CAMERA_MANAGE on GET /, GET /:id, DELETE /:id
+    for (const [pathPattern, method] of [
+      ["/", "get"],
+      ["/:id", "get"],
+      ["/:id", "delete"],
+    ] as const) {
+      const layer = (fileRouter as any).stack.find(
+        (l: any) => l.route?.path === pathPattern && l.route?.methods?.[method],
+      );
+      assert.ok(layer, `${method.toUpperCase()} ${pathPattern} route must exist`);
+    }
+
+    // 2. Listing requires folder=camera-videos, omits isPublic bypass, and restricts to Site A
+    const listRes = await service.listFiles(
+      { folder: MEDIA_FOLDER.CAMERA_VIDEOS },
+      USER_ID,
+      camMgrPerms,
+      ROLES.SAFETY_MANAGER,
+      siteACtx,
+    );
+    assert.equal(capturedStrictSiteOnly, true);
+    assert.deepEqual(capturedAllowedSiteIds, [SITE_A]);
+    assert.equal(listRes.data.length, 1);
+    assert.equal(listRes.data[0].id, camVideoSiteA.id);
+
+    // Search FTS also passes strictSiteOnly=true
+    capturedStrictSiteOnly = false;
+    await service.listFiles(
+      { folder: MEDIA_FOLDER.CAMERA_VIDEOS, search: "site-a" },
+      USER_ID,
+      camMgrPerms,
+      ROLES.SAFETY_MANAGER,
+      siteACtx,
+    );
+    assert.equal(capturedStrictSiteOnly, true);
+
+    // Listing without folder or with other folder -> 403
+    for (const badQuery of [{}, { folder: "evidences" }, { siteId: SITE_B, folder: MEDIA_FOLDER.CAMERA_VIDEOS }]) {
+      await assert.rejects(
+        () => service.listFiles(badQuery, USER_ID, camMgrPerms, ROLES.SAFETY_MANAGER, siteACtx),
+        (err: any) => err instanceof AppError && err.statusCode === 403 && err.code === ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    // Empty allowedSiteIds returns empty safely (or 403 if siteId requested)
+    const emptyRes = await service.listFiles(
+      { folder: MEDIA_FOLDER.CAMERA_VIDEOS },
+      USER_ID,
+      camMgrPerms,
+      ROLES.SAFETY_OFFICER,
+      { siteId: null, siteIds: [] },
+    );
+    assert.equal(emptyRes.data.length, 0);
+
+    // 3. getFileById: allows Site A camera-video, rejects Site B public camera-video & Site A evidence with 403
+    const readA = await service.getFileById(
+      camVideoSiteA.id,
+      USER_ID,
+      camMgrPerms,
+      ROLES.SAFETY_MANAGER,
+      undefined,
+      siteACtx,
+    );
+    assert.equal(readA.id, camVideoSiteA.id);
+
+    for (const forbiddenId of [camVideoSiteB.id, evidenceSiteA.id]) {
+      await assert.rejects(
+        () =>
+          service.getFileById(
+            forbiddenId,
+            USER_ID,
+            camMgrPerms,
+            ROLES.SAFETY_MANAGER,
+            undefined,
+            siteACtx,
+          ),
+        (err: any) => err instanceof AppError && err.statusCode === 403 && err.code === ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    // 4. deleteFile: allows deleting Site A camera-video, rejects Site B camera-video & Site A evidence with 403
+    await service.deleteFile(
+      camVideoSiteA.id,
+      USER_ID,
+      camMgrPerms,
+      undefined,
+      ROLES.SAFETY_MANAGER,
+      siteACtx,
+    );
+    assert.deepEqual(deletedIds, [camVideoSiteA.id]);
+
+    for (const forbiddenId of [camVideoSiteB.id, evidenceSiteA.id]) {
+      await assert.rejects(
+        () =>
+          service.deleteFile(
+            forbiddenId,
+            USER_ID,
+            camMgrPerms,
+            undefined,
+            ROLES.SAFETY_MANAGER,
+            siteACtx,
+          ),
+        (err: any) => err instanceof AppError && err.statusCode === 403 && err.code === ERROR_CODE.FORBIDDEN,
+      );
+    }
+  });
 });
