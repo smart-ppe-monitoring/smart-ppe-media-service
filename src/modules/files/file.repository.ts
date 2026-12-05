@@ -9,6 +9,7 @@ import {
 } from "../../common/helpers/pagination.helper";
 import { buildTsQuery, escapeSqlLike } from "../../common/helpers/fts.helper";
 import { isUuid } from "../../common/helpers/uuid.helper";
+import { MEDIA_FOLDER } from "../../common/constants/media.constant";
 
 const fileSelect = {
   id: true,
@@ -91,6 +92,17 @@ export class FileRepository {
     const record = await this.db.fileRecord.findFirst({
       where: { id, deletedAt: null },
       select: fileSelect,
+    });
+    return record ? { ...record, size: Number(record.size) } : null;
+  }
+
+  /**
+   * Tra cứu bản ghi tệp kể cả đã soft-delete (không lọc deletedAt: null) để tránh xóa nhầm R2 blob đang giữ retention SEC-18.
+   */
+  async findByIdIncludingDeleted(id: string) {
+    const record = await this.db.fileRecord.findFirst({
+      where: { id },
+      select: { ...fileSelect, deletedAt: true },
     });
     return record ? { ...record, size: Number(record.size) } : null;
   }
@@ -544,6 +556,32 @@ export class FileRepository {
     if (!ids || ids.length === 0) return Promise.resolve({ count: 0 });
     return this.db.fileRecord.deleteMany({
       where: { id: { in: ids } },
+    });
+  }
+
+  async claimExpiredUnconfirmedForCleanup(id: string): Promise<boolean> {
+    const res = await this.db.fileRecord.updateMany({
+      where: { id, isConfirmed: false, deletedAt: null },
+      data: { deletedAt: new Date() },
+    });
+    return res.count > 0;
+  }
+
+  hardDeleteUnconfirmed(ids: string[]) {
+    if (!ids || ids.length === 0) return Promise.resolve({ count: 0 });
+    return this.db.fileRecord.deleteMany({
+      where: { id: { in: ids }, isConfirmed: false },
+    });
+  }
+
+  detachUserFromCameraVideos(userId: string) {
+    return this.db.fileRecord.updateMany({
+      where: {
+        userId,
+        isConfirmed: true,
+        folder: MEDIA_FOLDER.CAMERA_VIDEOS,
+      },
+      data: { userId: null },
     });
   }
 

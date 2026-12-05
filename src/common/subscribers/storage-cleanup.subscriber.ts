@@ -1,5 +1,6 @@
 import { eventBus, EventBusService } from "../services/event-bus.service";
 import { EVENT_NAMES } from "../constants/event.constant";
+import { MEDIA_FOLDER } from "../constants/media.constant";
 import {
   FileUploadedUnconfirmedPayload,
   UserSoftDeletedPayload,
@@ -88,17 +89,33 @@ export class StorageCleanupSubscriber {
    */
   public async purgeUserMedia(userId: string): Promise<number> {
     try {
-      const files = await this.fileRepository.findByUserId(userId);
-      if (!files || files.length === 0) return 0;
+      if (typeof this.fileRepository.detachUserFromCameraVideos === "function") {
+        await this.fileRepository.detachUserFromCameraVideos(userId);
+      }
 
-      const keys = files.map((f: { id: string; bucketKey: string }) => f.bucketKey).filter(Boolean);
+      const rawFiles = await this.fileRepository.findByUserId(userId);
+      const files = (rawFiles || []).filter(
+        (f: any) =>
+          !(
+            f?.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+            f?.isConfirmed !== false
+          ),
+      );
+      if (files.length === 0) return 0;
+
+      const keys = files
+        .map((f: { id: string; bucketKey: string }) => f.bucketKey)
+        .filter(Boolean);
       if (keys.length > 0 && typeof this.r2Service.deleteFiles === "function") {
-        await this.r2Service.deleteFiles(keys).catch((err: any) => {
+        try {
+          await this.r2Service.deleteFiles(keys);
+        } catch (err: any) {
           console.warn(
             `[StorageCleanupSubscriber] Failed to purge R2 files for deleted user ${userId}:`,
             err?.message || err,
           );
-        });
+          return 0;
+        }
       }
 
       await this.fileRepository.deleteByUserId(userId);
@@ -116,27 +133,64 @@ export class StorageCleanupSubscriber {
   }
 
   /**
-   * SEC-17: Kiểm tra và xóa vật lý đối tượng trên R2 nếu sau khi hết hạn tệp vẫn chưa được xác nhận trong CSDL.
+   * SEC-17: Kiểm tra và xóa vật lý đối tượng trên R2 chỉ khi chắc chắn bản ghi tồn tại với isConfirmed === false.
+   * Không bao giờ xóa R2 khi DB lỗi tạm thời hoặc khi tệp đã confirm bị soft-delete (giữ SEC-18 30 ngày).
    */
   public async cleanupExpiredUnconfirmedFile(fileId: string): Promise<boolean> {
     const payload = this.trackedUnconfirmedFiles.get(fileId);
     if (!payload) return false;
 
     try {
-      const file = await this.fileRepository.findById(fileId).catch(() => null);
-      if (!file || !file.isConfirmed) {
-        // Xóa thực tế trên Cloudflare R2 / S3
-        await this.r2Service.deleteFile(payload.key).catch((err: any) => {
-          console.warn(
-            `[StorageCleanupSubscriber] Failed to delete abandoned R2 object ${payload.key}:`,
-            err?.message || err,
-          );
-        });
+      const lookup =
+        typeof this.fileRepository.findByIdIncludingDeleted === "function"
+          ? this.fileRepository.findByIdIncludingDeleted.bind(this.fileRepository)
+          : this.fileRepository.findById.bind(this.fileRepository);
 
-        if (file) {
-          await this.fileRepository.hardDeleteMany([fileId]).catch(() => {});
+      // Tuyệt đối không dùng .catch(() => null): nếu DB lỗi phải vào catch và giữ nguyên R2 blob
+      const file = await lookup(fileId);
+      if (!file) {
+        this.trackedUnconfirmedFiles.delete(fileId);
+        return false;
+      }
+
+      if (file.isConfirmed !== false) {
+        this.trackedUnconfirmedFiles.delete(fileId);
+        return true;
+      }
+
+      // Cô lập nguyên tử trước khi xóa vật lý trên R2 để chống race với confirmUpload đồng thời
+      if (
+        (file as any).deletedAt == null &&
+        typeof this.fileRepository.claimExpiredUnconfirmedForCleanup === "function"
+      ) {
+        const claimed =
+          await this.fileRepository.claimExpiredUnconfirmedForCleanup(fileId);
+        if (!claimed) {
+          const rechecked = await lookup(fileId);
+          if (!rechecked || rechecked.isConfirmed !== false) {
+            this.trackedUnconfirmedFiles.delete(fileId);
+            return Boolean(rechecked?.isConfirmed);
+          }
         }
       }
+
+      const keyToDelete = file.bucketKey || payload.key;
+      try {
+        await this.r2Service.deleteFile(keyToDelete);
+      } catch (r2Err: any) {
+        console.warn(
+          `[StorageCleanupSubscriber] Failed to delete abandoned R2 object ${keyToDelete}:`,
+          r2Err?.message || r2Err,
+        );
+        return false;
+      }
+
+      if (typeof this.fileRepository.hardDeleteUnconfirmed === "function") {
+        await this.fileRepository.hardDeleteUnconfirmed([fileId]).catch(() => {});
+      } else {
+        await this.fileRepository.hardDeleteMany([fileId]).catch(() => {});
+      }
+
       this.trackedUnconfirmedFiles.delete(fileId);
       return true;
     } catch (err: any) {
