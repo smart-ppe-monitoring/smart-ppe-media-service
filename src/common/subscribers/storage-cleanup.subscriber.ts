@@ -21,6 +21,7 @@ export class StorageCleanupSubscriber {
     FileUploadedUnconfirmedPayload
   > = new Map();
   private readonly activeTimers: Set<NodeJS.Timeout> = new Set();
+  private periodicCleanupTimer: NodeJS.Timeout | null = null;
 
   constructor(
     bus?: EventBusService,
@@ -206,7 +207,68 @@ export class StorageCleanupSubscriber {
     return Array.from(this.trackedUnconfirmedFiles.values());
   }
 
+  /**
+   * Quét định kỳ các bản ghi chưa confirm quá hạn trong CSDL để tự phục hồi sau restart.
+   */
+  public startPeriodicCleanup(
+    intervalMs: number = 15 * 60 * 1000,
+    unconfirmedMaxAgeMs: number = 60 * 60 * 1000,
+  ): NodeJS.Timeout {
+    if (this.periodicCleanupTimer) {
+      clearInterval(this.periodicCleanupTimer);
+    }
+    this.periodicCleanupTimer = setInterval(() => {
+      void this.cleanupStaleUnconfirmedInDb(unconfirmedMaxAgeMs);
+    }, intervalMs);
+    if (typeof this.periodicCleanupTimer.unref === "function") {
+      this.periodicCleanupTimer.unref();
+    }
+    return this.periodicCleanupTimer;
+  }
+
+  public stopPeriodicCleanup(): void {
+    if (this.periodicCleanupTimer) {
+      clearInterval(this.periodicCleanupTimer);
+      this.periodicCleanupTimer = null;
+    }
+  }
+
+  public async cleanupStaleUnconfirmedInDb(
+    unconfirmedMaxAgeMs: number = 60 * 60 * 1000,
+  ): Promise<number> {
+    if (typeof this.fileRepository?.findUnconfirmedOlderThan !== "function") {
+      return 0;
+    }
+    try {
+      const cutoff = new Date(Date.now() - unconfirmedMaxAgeMs);
+      const stale = await this.fileRepository.findUnconfirmedOlderThan(cutoff, 50);
+      if (!stale || stale.length === 0) return 0;
+
+      const ids = stale.map((item) => item.id);
+      const keys = stale.map((item) => item.bucketKey).filter(Boolean);
+      if (typeof this.fileRepository.markCleanupPending === "function") {
+        await this.fileRepository.markCleanupPending(ids);
+      }
+      if (keys.length > 0 && typeof this.r2Service?.deleteFiles === "function") {
+        await this.r2Service.deleteFiles(keys);
+      }
+      if (typeof this.fileRepository.hardDeleteUnconfirmed === "function") {
+        await this.fileRepository.hardDeleteUnconfirmed(ids);
+      } else if (typeof this.fileRepository.hardDeleteMany === "function") {
+        await this.fileRepository.hardDeleteMany(ids);
+      }
+      return ids.length;
+    } catch (err: any) {
+      console.warn(
+        "[StorageCleanupSubscriber] Periodic unconfirmed cleanup failed:",
+        err?.message || err,
+      );
+      return 0;
+    }
+  }
+
   public clear(): void {
+    this.stopPeriodicCleanup();
     for (const timer of this.activeTimers) {
       clearTimeout(timer);
     }

@@ -125,33 +125,6 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
     ).split("?")[0];
     const isStreamPath = cleanPath.endsWith("/stream");
 
-    // Nếu là stream connection, ưu tiên verify bằng tempSecret dành cho short-lived SSE ticket
-    if (isStreamPath) {
-      try {
-        const payload = jwt.verify(token, jwtConfig.tempSecret, {
-          algorithms: [JWT_ALGORITHM.HS256],
-        }) as AccessTokenClaims;
-
-        if (payload.purpose === JWT_PURPOSE.SSE_STREAM_TICKET) {
-          req.user = {
-            id: (payload as any).sub || payload.id || (payload as any).userId,
-            email: payload.email,
-            role: payload.role as any,
-            roleId: payload.roleId,
-            siteId: (payload as any).siteId || null,
-            siteIds: Array.isArray((payload as any).siteIds)
-              ? (payload as any).siteIds
-              : (payload as any).siteId
-                ? [(payload as any).siteId]
-                : [],
-          };
-          return next();
-        }
-      } catch {
-        // Fallback sang accessSecret / RS256 bên dưới
-      }
-    }
-
     try {
       // 1. Phân tích header của token mà chưa verify chữ ký
       const decodedComplete = jwt.decode(token, { complete: true });

@@ -1283,10 +1283,22 @@ describe("P1 Security Vulnerabilities Patch Verification (SEC-05 - SEC-61)", { c
       assert.strictEqual(req.user.email, "federated@example.com");
     });
 
-    test("verifyJwtLocally extracts sub claim for SSE stream ticket", async () => {
+    test("verifyJwtLocally extracts sub claim for SSE stream ticket and rejects HS256", async () => {
       const ticket = jwt.sign(
         {
           sub: "sse-user-sub-111",
+          email: "sse@example.com",
+          role: ROLES.SAFETY_OFFICER,
+          permissions: [PERMISSIONS.FILE_READ],
+          purpose: JWT_PURPOSE.SSE_STREAM_TICKET,
+        },
+        rsaPrivateKey,
+        { algorithm: "RS256" },
+      );
+
+      const hsTicket = jwt.sign(
+        {
+          sub: "sse-user-sub-hs256",
           email: "sse@example.com",
           role: ROLES.SAFETY_OFFICER,
           permissions: [PERMISSIONS.FILE_READ],
@@ -1299,6 +1311,16 @@ describe("P1 Security Vulnerabilities Patch Verification (SEC-05 - SEC-61)", { c
       const middleware = createVerifyJwtLocally({
         publicKey: rsaPublicKey,
       });
+
+      let hsErr: any = null;
+      await middleware(
+        { path: "/stream", headers: { authorization: `Bearer ${hsTicket}` } } as any,
+        {} as any,
+        (err: any) => {
+          hsErr = err;
+        },
+      );
+      assert.strictEqual(hsErr?.statusCode, 401);
 
       const req: any = {
         path: "/stream",

@@ -5,6 +5,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  HeadBucketCommand,
   ListObjectsV2Command,
   ListObjectsV2CommandOutput,
 } from "@aws-sdk/client-s3";
@@ -246,6 +247,49 @@ export class R2Service {
     return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
     });
+  }
+
+  /**
+   * Tạo presigned GET URL sử dụng endpoint nội bộ (vd: http://ppe-minio:9000) để microservice
+   * khác như AI Service đọc tệp trực tiếp trong mạng Docker mà không đi vòng qua public host.
+   */
+  async getInternalPresignedDownloadUrl(
+    key: string,
+    expiresInSeconds: number = MEDIA_LIMITS.CAMERA_VIDEO_PRESIGN_EXPIRES_IN,
+    originalFilename?: string,
+  ): Promise<string> {
+    let responseContentDisposition: string | undefined = undefined;
+    if (originalFilename) {
+      const asciiFallback = originalFilename
+        .replace(/[^\x20-\x7E]/g, "_")
+        .replace(/["\\]/g, "");
+      const utf8Encoded = encodeURIComponent(originalFilename);
+      responseContentDisposition = `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
+    }
+
+    const command = new GetObjectCommand({
+      Bucket: this.bucketName,
+      Key: key,
+      ResponseContentDisposition: responseContentDisposition,
+    });
+
+    return getSignedUrl(this.client, command, {
+      expiresIn: expiresInSeconds,
+    });
+  }
+
+  /**
+   * Kiểm tra nhanh kết nối tới Object Storage (R2/MinIO) cho /health.
+   */
+  async checkStorageHealth(): Promise<boolean> {
+    try {
+      await this.client.send(
+        new HeadBucketCommand({ Bucket: this.bucketName }),
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

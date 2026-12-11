@@ -78,6 +78,7 @@ export const server = isTestEnvironment
 
         // 1. Đăng ký subscriber và khởi chạy BullMQ worker xử lý storage events
         storageCleanupSubscriber.register();
+        storageCleanupSubscriber.startPeriodicCleanup();
         eventBus.startWorker();
 
         console.log(
@@ -115,6 +116,7 @@ export async function handleMediaShutdown(signal: string): Promise<void> {
 
   try {
     // 0. SEC-12: Dừng Outbox Relay Worker và xả sạch các sự kiện còn tồn đọng (graceful drain)
+    storageCleanupSubscriber.stopPeriodicCleanup();
     stopOutboxRelay();
     try {
       const drained = await eventBus.relayPendingOutboxEvents(100);

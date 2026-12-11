@@ -11,7 +11,14 @@ export function resolveSatellitePermissions(req: Request): Set<string> {
 
   let userPermissions = new Set<string>();
 
-  if (Array.isArray(req.user.permissions) && req.user.permissions.length > 0) {
+  // SEC-03 + M3-13: JWT chứa permissions: [] tường minh phải fail-closed (không fallback về role),
+  // trong khi request dùng API Key không mang JWT permissions được phép kế thừa quyền theo role rồi giao với apiKey.permissions.
+  if (
+    (!req.apiKey && Array.isArray(req.user.permissions)) ||
+    (req.apiKey &&
+      Array.isArray(req.user.permissions) &&
+      req.user.permissions.length > 0)
+  ) {
     userPermissions = new Set(req.user.permissions);
   } else if (req.user.role === ROLES.ADMIN || req.user.role === "ADMIN") {
     userPermissions = new Set(Object.values(PERMISSIONS));

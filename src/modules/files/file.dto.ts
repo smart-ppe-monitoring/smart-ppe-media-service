@@ -46,6 +46,7 @@ export interface FileResponseDto {
   isPublic: boolean;
   isConfirmed: boolean;
   url?: string;
+  presignedUrl?: string;
   metadata?: unknown;
   createdAt: Date;
   updatedAt: Date;
@@ -59,6 +60,16 @@ export interface DownloadUrlResponseDto {
   downloadUrl: string;
   expiresIn: number;
   fileName: string;
+}
+
+export interface InternalCameraVideoPresignResponseDto {
+  fileId: string;
+  siteId: string | null;
+  bucketKey: string;
+  originalName: string;
+  expiresIn: number;
+  internalUrl: string;
+  presignedUrl: string;
 }
 
 export interface ImageTransformDto {

@@ -66,7 +66,7 @@ export const requestUploadUrlSchema = z.object({
     .optional()
     .default(MEDIA_FOLDER.GENERAL)
     .describe(
-      "Thư mục lưu trữ (mặc định 'general'; dùng 'camera-videos' để upload .mp4 công khai cho streamUrl camera với quyền PPE_CAMERA_MANAGE/FILE_MANAGE)",
+      "Thư mục lưu trữ (mặc định 'general'; dùng 'camera-videos' để upload .mp4 riêng tư cho camera với quyền PPE_CAMERA_MANAGE/FILE_MANAGE)",
     ),
   siteId: z.string().uuid("Site ID phải là UUID").optional(),
   isPublic: z
@@ -74,7 +74,7 @@ export const requestUploadUrlSchema = z.object({
     .optional()
     .default(false)
     .describe(
-      "Tự động ép true nếu folder='camera-videos'; các thư mục khác mặc định false (private)",
+      "Luôn ép false (private) nếu folder='camera-videos'; các thư mục khác mặc định false (private)",
     ),
   metadata: z
     .record(z.union([z.string().max(500), z.number(), z.boolean()]))
@@ -218,6 +218,10 @@ export const directImageUploadSchema = z.object({
     .min(MEDIA_LIMITS.MIN_QUALITY)
     .max(MEDIA_LIMITS.MAX_QUALITY)
     .optional(),
+});
+
+export const internalCameraVideoPresignQuerySchema = z.object({
+  siteId: z.string().uuid("Site ID phải là UUID").optional(),
 });
 
 export const cleanupFilesSchema = z.object({

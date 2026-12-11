@@ -52,6 +52,7 @@ export const MEDIA_LIMITS = {
   MAX_DIRECT_IMAGE_BYTES: 10 * 1024 * 1024, // 10MB (SEC-11: giới hạn buffer RAM upload trực tiếp)
   MAX_PRESIGNED_UPLOAD_MB: 100,
   MAX_PRESIGNED_UPLOAD_BYTES: 100 * 1024 * 1024, // 100MB (giới hạn upload presigned S3/MinIO)
+  CAMERA_VIDEO_PRESIGN_EXPIRES_IN: 900, // 15 phút cho presigned URL video camera private
   UNCONFIRMED_CLEANUP_HOURS: 24,
   SOFT_DELETED_RETENTION_DAYS: 30,
   MAX_STREAM_BUFFER_BYTES: 25 * 1024 * 1024, // 25MB (SEC-38: Giới hạn buffer tải từ S3/R2 chống V8 Heap OOM)

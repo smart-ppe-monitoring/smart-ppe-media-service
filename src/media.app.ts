@@ -16,6 +16,8 @@ import {
 import { envConfig } from "./config/env.config";
 import { buildOpenApiSpec } from "./config/openapi/openapi.registry";
 import { registerFileOpenApi } from "./modules/files/file.openapi";
+import { prisma } from "./database/prisma.client";
+import { r2Service } from "./common/services/r2.service";
 
 // Khởi tạo các định nghĩa OpenAPI
 registerFileOpenApi();
@@ -54,7 +56,7 @@ mediaApp.use(
         frameAncestors: ["'none'"],
       },
     },
-    // SEC-53: Restrict Cross-Origin Resource Policy to same-origin to prevent unauthorized third-party embedding/hotlinking
+    // SEC-53: Restrict Cross-Origin Resource Policy to same-origin (camera-videos private dùng presigned URL trực tiếp từ MinIO)
     crossOriginResourcePolicy: { policy: "same-origin" },
   }),
 );
@@ -98,10 +100,25 @@ mediaApp.use(express.urlencoded({ extended: true, limit: "100kb" }));
 mediaApp.use(cookieParser());
 
 // 3. Health check endpoints cho Traefik Gateway & Monitoring
-const healthHandler = (_req: express.Request, res: express.Response) => {
-  res.status(200).json({
-    status: "ok",
+const healthHandler = async (_req: express.Request, res: express.Response) => {
+  let dbHealthy = false;
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    dbHealthy = true;
+  } catch {
+    dbHealthy = false;
+  }
+
+  const storageHealthy = await r2Service.checkStorageHealth().catch(() => false);
+  const ok = dbHealthy && storageHealthy;
+
+  res.status(ok ? 200 : 503).json({
+    status: ok ? "ok" : "degraded",
     service: "media-service",
+    checks: {
+      database: dbHealthy ? "up" : "down",
+      storage: storageHealthy ? "up" : "down",
+    },
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
   });

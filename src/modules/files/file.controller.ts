@@ -105,6 +105,30 @@ export class FileController {
     }
   };
 
+  getInternalCameraVideoPresign = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const expectedSiteId =
+        typeof req.query.siteId === "string" && req.query.siteId.trim()
+          ? req.query.siteId.trim()
+          : undefined;
+      const result = await this.service.getInternalCameraVideoPresign(
+        req.params.id,
+        expectedSiteId,
+      );
+
+      res.json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   downloadDirect = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const result = await this.service.getPresignedDownloadUrl(

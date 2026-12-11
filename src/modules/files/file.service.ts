@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client-media";
 import { FileRepository, fileRepository } from "./file.repository";
 import { R2Service } from "../../common/services/r2.service";
 import { AppError } from "../../common/errors/app-error";
-import { ERROR_CODE } from "../../common/errors/error-code";
+import { ERROR_CODE, type ErrorCode } from "../../common/errors/error-code";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 import {
@@ -25,6 +25,7 @@ import {
   FileQueryDto,
   FileResponseDto,
   DownloadUrlResponseDto,
+  InternalCameraVideoPresignResponseDto,
   DirectImageUploadDto,
   ImageTransformDto,
   CleanupResultDto,
@@ -148,7 +149,7 @@ export class FileService {
     userId?: string,
     permissions?: string[],
     role?: string,
-    allowCameraManage = false,
+    allowCameraAccess = false,
   ): void {
     if (!userId || this.isGlobalAdmin(role)) {
       return;
@@ -158,7 +159,11 @@ export class FileService {
       permissions.length > 0 &&
       !permissions.includes(PERMISSIONS.FILE_READ) &&
       !permissions.includes(PERMISSIONS.FILE_MANAGE) &&
-      !(allowCameraManage && permissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE))
+      !(
+        allowCameraAccess &&
+        (permissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) ||
+          permissions.includes(PERMISSIONS.PPE_CAMERA_READ))
+      )
     ) {
       throw new AppError(
         "Bạn không có quyền đọc tệp tin",
@@ -166,6 +171,48 @@ export class FileService {
         ERROR_CODE.FORBIDDEN,
       );
     }
+  }
+
+  private assertCameraVideoSiteAccess(
+    file: { folder: string; siteId?: string | null },
+    role?: string,
+    userPermissions: string[] = [],
+    siteContext?: FileSiteContext,
+  ): { hasSiteAccess: boolean; canAccessCameraVideoInScope: boolean } {
+    const canManageAll = this.isGlobalAdmin(role);
+    const allowedSiteIds = this.getAllowedSiteIds(siteContext);
+    const hasSiteAccess = Boolean(
+      file.siteId && allowedSiteIds.includes(file.siteId),
+    );
+    const canManageInScope = this.hasScopedFileManage(
+      file.siteId,
+      role,
+      userPermissions,
+      siteContext,
+    );
+    const hasCameraPermission =
+      userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) ||
+      userPermissions.includes(PERMISSIONS.PPE_CAMERA_READ);
+    const canAccessCameraVideoInScope =
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+      hasCameraPermission &&
+      hasSiteAccess;
+
+    // Khóa phạm vi công trường bắt buộc cho mọi tệp camera-videos (kể cả legacy row từng isPublic=true)
+    if (
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+      !canManageAll &&
+      !canManageInScope &&
+      !canAccessCameraVideoInScope
+    ) {
+      throw new AppError(
+        "Bạn không có quyền truy cập video camera của công trường khác",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    return { hasSiteAccess, canAccessCameraVideoInScope };
   }
 
   private async resolveEffectivePermissions(
@@ -394,14 +441,27 @@ export class FileService {
       );
     }
 
+    if (
+      isCameraVideosFolder &&
+      !this.isGlobalAdmin(role) &&
+      siteContext !== undefined &&
+      !data.siteId &&
+      !siteContext.siteId &&
+      allowedSiteIdsForDefault.length > 1
+    ) {
+      throw new AppError(
+        "Vui lòng chọn công trường cụ thể khi tải video camera",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const resolvedSiteId =
       data.siteId ??
       siteContext?.siteId ??
       (allowedSiteIdsForDefault.length === 1
         ? allowedSiteIdsForDefault[0]
-        : isCameraVideosFolder && allowedSiteIdsForDefault.length > 0
-          ? allowedSiteIdsForDefault[0]
-          : null) ??
+        : null) ??
       null;
 
     // 1. Kiểm tra giới hạn dung lượng presigned (100MB)
@@ -453,8 +513,9 @@ export class FileService {
     const effectiveMimeType = isCameraVideosFolder
       ? ALLOWED_CAMERA_VIDEO_MIME_TYPES[0]
       : data.mimeType;
+    // Thư mục camera-videos luôn lưu private (isPublic=false); truy cập phát qua presigned URL ngắn hạn.
     const effectiveIsPublic = isCameraVideosFolder
-      ? true
+      ? false
       : (data.isPublic ?? false);
 
     let storedFileName: string;
@@ -638,22 +699,29 @@ export class FileService {
       );
     }
 
+    const rejectInvalidUpload = async (
+      message: string,
+      errorCode: ErrorCode = ERROR_CODE.VALIDATION_ERROR,
+    ): Promise<never> => {
+      if (typeof this.r2Service?.deleteFile === "function") {
+        await this.r2Service.deleteFile(file.bucketKey).catch(() => {});
+      }
+      if (typeof this.repository?.delete === "function") {
+        await this.repository.delete(id).catch(() => {});
+      }
+      throw new AppError(message, 400, errorCode);
+    };
+
     const actualSize = headInfo.size;
     if (actualSize <= 0) {
-      throw new AppError(
-        "Tệp tin tải lên rỗng (0 bytes)",
-        400,
-        ERROR_CODE.VALIDATION_ERROR,
-      );
+      return rejectInvalidUpload("Tệp tin tải lên rỗng (0 bytes)");
     }
 
     const maxFileSizeMb = MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_MB;
     const maxSizeBytes = MEDIA_LIMITS.MAX_PRESIGNED_UPLOAD_BYTES;
     if (actualSize > maxSizeBytes) {
-      throw new AppError(
+      return rejectInvalidUpload(
         `Dung lượng tệp thực tế (${Math.round(actualSize / 1024 / 1024)}MB) vượt quá giới hạn cấu hình cho phép (${maxFileSizeMb}MB)`,
-        400,
-        ERROR_CODE.VALIDATION_ERROR,
       );
     }
 
@@ -665,19 +733,15 @@ export class FileService {
     if (headInfo.contentType && headInfo.contentType.trim().length > 0) {
       const headMime = normalizeMimeAlias(headInfo.contentType);
       if (!this.isMimeTypeAllowed(headMime, [...DEFAULT_ALLOWED_MIME_TYPES])) {
-        throw new AppError(
+        return rejectInvalidUpload(
           `Định dạng tệp lưu trữ '${headInfo.contentType}' không được hệ thống hỗ trợ`,
-          400,
-          ERROR_CODE.VALIDATION_ERROR,
         );
       }
       if (file.mimeType && file.mimeType.trim().length > 0) {
         const declaredMime = normalizeMimeAlias(file.mimeType);
         if (headMime !== declaredMime) {
-          throw new AppError(
+          return rejectInvalidUpload(
             `Định dạng tệp thực tế ('${headMime}') không khớp với định dạng khai báo ('${declaredMime}')`,
-            400,
-            ERROR_CODE.VALIDATION_ERROR,
           );
         }
       }
@@ -693,10 +757,8 @@ export class FileService {
         effectiveMime &&
         !this.validateUploadedMagicBytes(headBytes, effectiveMime)
       ) {
-        throw new AppError(
+        return rejectInvalidUpload(
           "Nội dung tệp tin không khớp với định dạng khai báo hoặc chứa nội dung không hợp lệ",
-          400,
-          ERROR_CODE.VALIDATION_ERROR,
         );
       }
     }
@@ -719,11 +781,22 @@ export class FileService {
       userAgent: metadata?.userAgent,
     });
 
+    const presignedUrl =
+      isCameraVideoFile &&
+      typeof this.r2Service?.getPresignedDownloadUrl === "function"
+        ? await this.r2Service.getPresignedDownloadUrl(
+            updated.bucketKey,
+            MEDIA_LIMITS.CAMERA_VIDEO_PRESIGN_EXPIRES_IN,
+            updated.originalName,
+          )
+        : undefined;
+
     return {
       ...updated,
       url: updated.isPublic
         ? this.r2Service.getPublicUrl(updated.bucketKey)
         : undefined,
+      ...(presignedUrl ? { presignedUrl } : {}),
     };
   }
 
@@ -747,41 +820,23 @@ export class FileService {
       permissions,
       role,
     );
-    const canManageAll = this.isGlobalAdmin(role);
     const cameraManageOnly = this.isCameraManageOnly(userPermissions, role);
-    const allowedSiteIds = this.getAllowedSiteIds(siteContext);
-    const hasSiteAccess = Boolean(
-      file.siteId && allowedSiteIds.includes(file.siteId),
-    );
     const canManageInScope = this.hasScopedFileManage(
       file.siteId,
       role,
       userPermissions,
       siteContext,
     );
-    const canManageCameraVideoInScope =
-      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
-      userPermissions.includes(PERMISSIONS.PPE_CAMERA_MANAGE) &&
-      hasSiteAccess;
+    const { canAccessCameraVideoInScope } = this.assertCameraVideoSiteAccess(
+      file,
+      role,
+      userPermissions,
+      siteContext,
+    );
 
-    if (cameraManageOnly && !canManageCameraVideoInScope) {
+    if (cameraManageOnly && !canAccessCameraVideoInScope) {
       throw new AppError(
         "Bạn không có quyền truy cập tệp tin này",
-        403,
-        ERROR_CODE.FORBIDDEN,
-      );
-    }
-
-    // SEC: camera-videos có isPublic=true để AI/browser phát qua MinIO, nhưng metadata API
-    // luôn phải khóa phạm vi công trường (siteId IN allowedSiteIds) với mọi caller không phải ADMIN/FILE_MANAGE.
-    if (
-      !canManageAll &&
-      !canManageInScope &&
-      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
-      !hasSiteAccess
-    ) {
-      throw new AppError(
-        "Bạn không có quyền truy cập video camera của công trường khác",
         403,
         ERROR_CODE.FORBIDDEN,
       );
@@ -800,7 +855,7 @@ export class FileService {
 
       const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageInScope && !canManageCameraVideoInScope) {
+      if (!isOwner && !canManageInScope && !canAccessCameraVideoInScope) {
         throw new AppError(
           "Tệp chưa được xác nhận hoàn tất tải lên",
           400,
@@ -820,7 +875,7 @@ export class FileService {
 
       const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageInScope && !canManageCameraVideoInScope) {
+      if (!isOwner && !canManageInScope && !canAccessCameraVideoInScope) {
         throw new AppError(
           "Bạn không có quyền truy cập tệp riêng tư này",
           403,
@@ -846,12 +901,24 @@ export class FileService {
       });
     }
 
+    const presignedUrl =
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS &&
+      file.isConfirmed &&
+      typeof this.r2Service?.getPresignedDownloadUrl === "function"
+        ? await this.r2Service.getPresignedDownloadUrl(
+            file.bucketKey,
+            MEDIA_LIMITS.CAMERA_VIDEO_PRESIGN_EXPIRES_IN,
+            file.originalName,
+          )
+        : undefined;
+
     return {
       ...file,
       url:
         file.isPublic && file.isConfirmed
           ? this.r2Service.getPublicUrl(file.bucketKey)
           : undefined,
+      ...(presignedUrl ? { presignedUrl } : {}),
     };
   }
 
@@ -863,7 +930,7 @@ export class FileService {
     metadata?: { ipAddress?: string; userAgent?: string },
     siteContext?: FileSiteContext,
   ): Promise<DownloadUrlResponseDto> {
-    this.assertReadPermission(userId, permissions, role);
+    this.assertReadPermission(userId, permissions, role, true);
 
     const file = await this.repository.findById(id);
     if (!file) {
@@ -878,6 +945,33 @@ export class FileService {
       );
     }
 
+    const userPermissions = await this.resolveEffectivePermissions(
+      userId,
+      permissions,
+      role,
+    );
+    const cameraManageOnly = this.isCameraManageOnly(userPermissions, role);
+    const canManageInScope = this.hasScopedFileManage(
+      file.siteId,
+      role,
+      userPermissions,
+      siteContext,
+    );
+    const { canAccessCameraVideoInScope } = this.assertCameraVideoSiteAccess(
+      file,
+      role,
+      userPermissions,
+      siteContext,
+    );
+
+    if (cameraManageOnly && !canAccessCameraVideoInScope) {
+      throw new AppError(
+        "Bạn không có quyền tải tệp tin này",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
     if (!file.isPublic) {
       if (!userId) {
         throw new AppError(
@@ -887,20 +981,9 @@ export class FileService {
         );
       }
 
-      const userPermissions = await this.resolveEffectivePermissions(
-        userId,
-        permissions,
-        role,
-      );
-      const canManageInScope = this.hasScopedFileManage(
-        file.siteId,
-        role,
-        userPermissions,
-        siteContext,
-      );
-      const isOwner = file.userId === userId;
+      const isOwner = Boolean(file.userId && userId && file.userId === userId);
 
-      if (!isOwner && !canManageInScope) {
+      if (!isOwner && !canManageInScope && !canAccessCameraVideoInScope) {
         throw new AppError(
           "Bạn không có quyền tải tệp riêng tư này",
           403,
@@ -909,7 +992,10 @@ export class FileService {
       }
     }
 
-    const expiresIn = 3600;
+    const expiresIn =
+      file.folder === MEDIA_FOLDER.CAMERA_VIDEOS
+        ? MEDIA_LIMITS.CAMERA_VIDEO_PRESIGN_EXPIRES_IN
+        : 3600;
 
     const downloadUrl = await this.r2Service.getPresignedDownloadUrl(
       file.bucketKey,
@@ -938,6 +1024,65 @@ export class FileService {
       downloadUrl,
       expiresIn,
       fileName: file.originalName,
+    };
+  }
+
+  async getInternalCameraVideoPresign(
+    id: string,
+    expectedSiteId?: string,
+  ): Promise<InternalCameraVideoPresignResponseDto> {
+    const file = await this.repository.findById(id);
+    if (!file || file.folder !== MEDIA_FOLDER.CAMERA_VIDEOS) {
+      throw new AppError(
+        "Không tìm thấy video camera",
+        404,
+        ERROR_CODE.FILE_NOT_FOUND,
+      );
+    }
+
+    if (!file.isConfirmed) {
+      throw new AppError(
+        "Video camera chưa hoàn tất tải lên hoặc chưa được xác nhận",
+        400,
+        ERROR_CODE.BAD_REQUEST,
+      );
+    }
+
+    if (expectedSiteId && file.siteId !== expectedSiteId) {
+      throw new AppError(
+        "Video camera không thuộc công trường yêu cầu",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    const expiresIn = MEDIA_LIMITS.CAMERA_VIDEO_PRESIGN_EXPIRES_IN;
+    const internalUrl =
+      typeof this.r2Service.getInternalPresignedDownloadUrl === "function"
+        ? await this.r2Service.getInternalPresignedDownloadUrl(
+            file.bucketKey,
+            expiresIn,
+            file.originalName,
+          )
+        : await this.r2Service.getPresignedDownloadUrl(
+            file.bucketKey,
+            expiresIn,
+            file.originalName,
+          );
+    const presignedUrl = await this.r2Service.getPresignedDownloadUrl(
+      file.bucketKey,
+      expiresIn,
+      file.originalName,
+    );
+
+    return {
+      fileId: file.id,
+      siteId: file.siteId ?? null,
+      bucketKey: file.bucketKey,
+      originalName: file.originalName,
+      expiresIn,
+      internalUrl,
+      presignedUrl,
     };
   }
 

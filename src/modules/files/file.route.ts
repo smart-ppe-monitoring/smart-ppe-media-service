@@ -8,6 +8,7 @@ import {
   requireRole,
 } from "../../middlewares/permission.middleware";
 import { validate } from "../../middlewares/validate.middleware";
+import { requireInternalServiceToken } from "../../middlewares/internal-auth.middleware";
 import { uploadImageMiddleware } from "../../middlewares/upload.middleware";
 import { sharpRateLimitMiddleware } from "../../middlewares/rate-limit.middleware";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
@@ -17,6 +18,7 @@ import {
   requestUploadUrlSchema,
   confirmUploadSchema,
   listFilesSchema,
+  internalCameraVideoPresignQuerySchema,
   imageTransformSchema,
   imageTransformQuerySchema,
   imageTransformBodySchema,
@@ -79,6 +81,15 @@ router.post(
   controller.confirmUpload,
 );
 
+// 4.5. Internal M2M: Cấp presigned URL nội bộ ngắn hạn cho video camera private
+router.get(
+  "/internal/camera-videos/:id/presign",
+  requireInternalServiceToken,
+  validate(fileIdParamSchema, "params"),
+  validate(internalCameraVideoPresignQuerySchema, "query"),
+  controller.getInternalCameraVideoPresign,
+);
+
 // 5. Danh sách tệp tin (yêu cầu đăng nhập và có quyền FILE_READ, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho folder camera-videos)
 router.get(
   "/",
@@ -131,12 +142,17 @@ router.post(
   controller.transformImage,
 );
 
-// 9. Xin presigned download URL (yêu cầu đăng nhập và có quyền FILE_READ hoặc FILE_MANAGE - MED-P0-01)
+// 9. Xin presigned download URL (yêu cầu đăng nhập và có quyền FILE_READ, FILE_MANAGE, PPE_CAMERA_READ hoặc PPE_CAMERA_MANAGE)
 router.get(
   "/:id/download-url",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_READ,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_READ,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(fileIdParamSchema, "params"),
   controller.getDownloadUrl,
 );
@@ -146,7 +162,12 @@ router.get(
   "/:id/download",
   verifyJwtLocally,
   maintenanceGuard(),
-  requireAnyPermission(PERMISSIONS.FILE_READ, PERMISSIONS.FILE_MANAGE),
+  requireAnyPermission(
+    PERMISSIONS.FILE_READ,
+    PERMISSIONS.FILE_MANAGE,
+    PERMISSIONS.PPE_CAMERA_READ,
+    PERMISSIONS.PPE_CAMERA_MANAGE,
+  ),
   validate(fileIdParamSchema, "params"),
   controller.downloadDirect,
 );

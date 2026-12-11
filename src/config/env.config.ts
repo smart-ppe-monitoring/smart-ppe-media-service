@@ -57,6 +57,7 @@ export const envSchema = z
      * Bắt buộc cấu hình trong production khi deploy đằng sau Traefik.
      */
     GATEWAY_INTERNAL_SECRET: z.string().default(""),
+    INTERNAL_SERVICE_TOKEN: z.string().default(""),
 
     // ── CORS ─────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: z.string().default("*"),
@@ -278,6 +279,27 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
+      if (
+        typeof env.INTERNAL_SERVICE_TOKEN === "string" &&
+        env.INTERNAL_SERVICE_TOKEN.trim().length > 0
+      ) {
+        const trimmed = env.INTERNAL_SERVICE_TOKEN.trim();
+        return (
+          trimmed.length >= 32 &&
+          !trimmed.toLowerCase().includes("change_me")
+        );
+      }
+      return true;
+    },
+    {
+      message:
+        "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 32 ký tự và không dùng giá trị mẫu trong môi trường production",
+      path: ["INTERNAL_SERVICE_TOKEN"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
       const hasR2Creds =
         env.R2_ACCESS_KEY_ID.trim().length > 0 &&
         env.R2_SECRET_ACCESS_KEY.trim().length > 0;
@@ -426,6 +448,10 @@ export const envConfig = {
      * Empty string → kiểm tra bị tắt (monolith / dev mode).
      */
     internalSecret: _env.GATEWAY_INTERNAL_SECRET || "",
+  },
+  internalService: {
+    /** Token M2M nội bộ dùng xác thực service-to-service. */
+    token: _env.INTERNAL_SERVICE_TOKEN || "",
   },
   cors: {
     allowedOrigins: resolveAllowedOriginsRaw(_env)

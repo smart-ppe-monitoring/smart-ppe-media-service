@@ -138,7 +138,7 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
     }
   });
 
-  it("(c) forces isPublic=true even when client sends isPublic=false, omits userId from bucketKey, and enforces site tenancy", async () => {
+  it("(c) forces isPublic=false (private) even when client sends isPublic=true, omits userId from bucketKey, and enforces site tenancy", async () => {
     const { service, store } = createInMemoryMediaService();
 
     // Unassigned site -> 403 FORBIDDEN
@@ -151,7 +151,7 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
             size: 20 * 1024 * 1024,
             folder: MEDIA_FOLDER.CAMERA_VIDEOS,
             siteId: SITE_B,
-            isPublic: false,
+            isPublic: true,
           },
           USER_ID,
           [PERMISSIONS.PPE_CAMERA_MANAGE],
@@ -169,7 +169,7 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
         size: 20 * 1024 * 1024,
         folder: MEDIA_FOLDER.CAMERA_VIDEOS,
         siteId: SITE_A,
-        isPublic: false,
+        isPublic: true,
       },
       USER_ID,
       [PERMISSIONS.PPE_CAMERA_MANAGE],
@@ -178,15 +178,15 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
       { siteId: SITE_A, siteIds: [SITE_A] },
     );
 
-    assert.equal(res.isPublic, true);
+    assert.equal(res.isPublic, false);
     assert.ok(res.bucketKey.startsWith(`${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_A}/`));
     assert.ok(res.bucketKey.endsWith("_site-cam-1.mp4"));
     assert.equal(res.bucketKey.includes(USER_ID), false);
     assert.ok(res.uploadUrl.startsWith(`${PUBLIC_API_ENDPOINT}/ppe-evidences/${res.bucketKey}`));
-    assert.equal(store.get(FILE_ID)?.isPublic, true);
+    assert.equal(store.get(FILE_ID)?.isPublic, false);
   });
 
-  it("(d) confirm returns HTTPS url starting with <S3_PUBLIC_ENDPOINT>/ppe-evidences/camera-videos/ and validates MP4 ftyp magic bytes", async () => {
+  it("(d) confirm returns signed presignedUrl (900s) without exposing public url and validates MP4 ftyp magic bytes", async () => {
     const validMp4Head = Buffer.from([
       0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d,
     ]);
@@ -202,7 +202,7 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
         size: 12 * 1024 * 1024,
         folder: MEDIA_FOLDER.CAMERA_VIDEOS,
         siteId: SITE_A,
-        isPublic: false,
+        isPublic: true,
       },
       USER_ID,
       [PERMISSIONS.PPE_CAMERA_MANAGE],
@@ -221,12 +221,14 @@ describe("Issue #4: camera-videos .mp4 presigned upload and public HTTPS streamU
       { siteId: SITE_A, siteIds: [SITE_A] },
     );
     assert.equal(confirmed.isConfirmed, true);
-    assert.equal(confirmed.isPublic, true);
+    assert.equal(confirmed.isPublic, false);
+    assert.equal(confirmed.url, undefined);
     assert.ok(
-      confirmed.url?.startsWith(`${PUBLIC_API_ENDPOINT}/ppe-evidences/${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_A}/`),
-      confirmed.url,
+      confirmed.presignedUrl?.startsWith(`${PUBLIC_API_ENDPOINT}/ppe-evidences/${MEDIA_FOLDER.CAMERA_VIDEOS}/${SITE_A}/`),
+      confirmed.presignedUrl,
     );
-    assert.ok(confirmed.url?.endsWith("_yard-demo.mp4"));
+    assert.ok(confirmed.presignedUrl?.includes("X-Amz-Signature="));
+    assert.ok(confirmed.presignedUrl?.includes("_yard-demo.mp4"));
 
     // Disguised HTML/text bytes with video/mp4 Content-Type must be rejected on confirm
     const spoofCtx = createInMemoryMediaService({

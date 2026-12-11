@@ -45,18 +45,17 @@ export function registerFileOpenApi(): void {
     folder: z.string().openapi({
       example: "camera-videos",
       description:
-        "Thư mục phân loại: 'general', 'images', 'avatars', 'thumbnails', hoặc 'camera-videos' (chỉ prefix 'camera-videos/' được phép đọc công khai ẩn danh để làm Camera streamUrl; các thư mục/chứng cứ khác luôn private).",
+        "Thư mục phân loại: 'general', 'images', 'avatars', 'thumbnails', hoặc 'camera-videos' (luôn private, truy cập phát qua presigned URL ngắn hạn).",
     }),
     isPublic: z.boolean().openapi({ example: false }),
     isConfirmed: z.boolean().openapi({ example: true }),
-    url: z
+    url: z.string().optional(),
+    presignedUrl: z
       .string()
       .optional()
       .openapi({
-        example:
-          "https://smart-ppe-api.example.com/ppe-evidences/camera-videos/site-id/uuid_demo.mp4",
         description:
-          "URL HTTPS công khai trả về sau confirm khi isPublic=true. Lưu ý: trên MinIO bucket 'ppe-evidences', chỉ duy nhất prefix 'camera-videos/' cho phép HTTP GET không kèm chữ ký để làm streamUrl cho camera & AI Service (smart-ppe-infra#6); mọi tiền tố khác vẫn trả 403 nếu truy cập ẩn danh.",
+          "Presigned download URL ngắn hạn (900 giây) cho video camera private trong thư mục camera-videos.",
       }),
     metadata: z.record(z.unknown()).optional().nullable(),
     createdAt: z.string().datetime(),
@@ -80,7 +79,7 @@ export function registerFileOpenApi(): void {
     summary:
       "Xin Presigned Upload URL để tải tệp trực tiếp lên S3/R2 (Yêu cầu đăng nhập)",
     description:
-      "Hỗ trợ tối đa 100MB qua Presigned PUT URL. Riêng khi truyền folder='camera-videos': yêu cầu quyền PPE_CAMERA_MANAGE, FILE_MANAGE hoặc role ADMIN; chỉ chấp nhận định dạng video/mp4 (.mp4), bắt buộc gắn công trường hợp lệ, tự động ép isPublic=true và sinh bucketKey dạng 'camera-videos/<siteId>/<uuidv7>_<name>.mp4' để dùng làm streamUrl công khai cho Camera/AI Service.",
+      "Hỗ trợ tối đa 100MB qua Presigned PUT URL. Riêng khi truyền folder='camera-videos': yêu cầu quyền PPE_CAMERA_MANAGE, FILE_MANAGE hoặc role ADMIN; chỉ chấp nhận định dạng video/mp4 (.mp4), bắt buộc gắn công trường hợp lệ, luôn lưu private (isPublic=false) và sinh bucketKey dạng 'camera-videos/<siteId>/<uuidv7>_<name>.mp4'.",
     security: [{ BearerAuth: [] }],
     request: {
       body: {
@@ -131,7 +130,7 @@ export function registerFileOpenApi(): void {
     tags: ["Files & Media Storage"],
     summary: "Xác nhận đã tải tệp lên S3/R2 thành công",
     description:
-      "Xác thực tệp đã tồn tại trên MinIO/S3, kiểm tra kích thước thực tế (<= 100MB), Content-Type và magic bytes (kể cả ftyp đối với video/mp4). Khi isPublic=true (như folder 'camera-videos'), trả về trường data.url HTTPS công khai sẵn sàng gán vào Camera.streamUrl (chỉ prefix camera-videos/ cho phép GET ẩn danh).",
+      "Xác thực tệp đã tồn tại trên MinIO/S3, kiểm tra kích thước thực tế (<= 100MB), Content-Type và magic bytes (kể cả ftyp đối với video/mp4). Với folder 'camera-videos', trả về thêm trường presignedUrl ngắn hạn (900 giây) để xem trước trên trình duyệt.",
     security: [{ BearerAuth: [] }],
     request: {
       params: fileIdParamSchema,
