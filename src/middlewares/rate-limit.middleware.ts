@@ -32,11 +32,17 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
       lazyConnect: true,
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
-      retryStrategy: () => null, // Không thử lại vô hạn để tránh treo event loop
+      retryStrategy: (times) => Math.min(times * 500, 10000),
     });
 
-    sharedRedisClient.on("connect", () => {
+    sharedRedisClient.on("ready", () => {
       isRedisConnected = true;
+    });
+    sharedRedisClient.on("close", () => {
+      isRedisConnected = false;
+    });
+    sharedRedisClient.on("end", () => {
+      isRedisConnected = false;
     });
     sharedRedisClient.on("error", () => {
       isRedisConnected = false;

@@ -11,6 +11,7 @@ import { jwtKeyService } from "../common/services/jwt-key.service";
 import { defaultJwksResolver } from "../common/helpers/jwks.helper";
 import { jwtConfig } from "../config/jwt.config";
 import { extractTokenFromRequest } from "./auth.middleware";
+import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
 
 export interface VerifyJwtLocallyOptions {
   /**
@@ -213,6 +214,20 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
       // 6. Gán context user cho microservice hiện tại (SEC-46: Tuân thủ RFC 7519 trích xuất sub claim)
       const resolvedUserId =
         (payload as any).sub || payload.id || (payload as any).userId;
+      if (
+        payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET &&
+        (await isTokenRevoked({
+          userId: resolvedUserId,
+          roleId: payload.roleId,
+          iat: (payload as { iat?: number }).iat,
+        }))
+      ) {
+        throw new AppError(
+          "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+          401,
+          ERROR_CODE.TOKEN_REVOKED,
+        );
+      }
       req.user = {
         id: resolvedUserId,
         email: payload.email,

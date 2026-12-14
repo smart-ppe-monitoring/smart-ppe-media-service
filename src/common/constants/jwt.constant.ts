@@ -32,3 +32,8 @@ export const JWKS_CONSTANTS = {
 } as const;
 
 export type JwksConstants = typeof JWKS_CONSTANTS;
+
+export const AUTH_REVOCATION_REDIS_KEYS = {
+  USER_PREFIX: "auth:revoked_before:",
+  ROLE_PREFIX: "auth:role_revoked_before:",
+} as const;

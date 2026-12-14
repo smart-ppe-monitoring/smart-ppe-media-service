@@ -6,6 +6,7 @@ import { defaultJwksResolver } from "../common/helpers/jwks.helper";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
+import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
 
 export function extractTokenFromRequest(req: Request): string | undefined {
   let token = req.cookies?.accessToken;
@@ -181,6 +182,25 @@ export async function authMiddleware(
       : rawSiteId
         ? [rawSiteId]
         : [];
+
+    // Immediate Redis revocation check (fail-open if Redis unavailable)
+    const resolvedUserId = payload.id || payload.sub || payload.userId;
+    if (
+      await isTokenRevoked({
+        userId: resolvedUserId,
+        roleId: payload.roleId,
+        iat: payload.iat,
+      })
+    ) {
+      next(
+        new AppError(
+          "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+          401,
+          ERROR_CODE.TOKEN_REVOKED,
+        ),
+      );
+      return;
+    }
 
     req.user = {
       id: payload.id || payload.sub || payload.userId,
