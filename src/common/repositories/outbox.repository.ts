@@ -74,7 +74,20 @@ export class OutboxRepository {
       }>
     >`
       UPDATE outbox_events
-      SET status = ${OUTBOX_STATUS.PROCESSING}, updated_at = NOW()
+      SET
+        status = CASE
+          WHEN status = ${OUTBOX_STATUS.PROCESSING} AND attempts + 1 >= ${EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS} THEN ${OUTBOX_STATUS.FAILED}
+          ELSE ${OUTBOX_STATUS.PROCESSING}
+        END,
+        attempts = CASE
+          WHEN status = ${OUTBOX_STATUS.PROCESSING} THEN attempts + 1
+          ELSE attempts
+        END,
+        last_error = CASE
+          WHEN status = ${OUTBOX_STATUS.PROCESSING} THEN COALESCE(last_error, 'Reclaimed after stale PROCESSING timeout')
+          ELSE last_error
+        END,
+        updated_at = NOW()
       WHERE id IN (
         SELECT id FROM outbox_events
         WHERE (
@@ -99,7 +112,9 @@ export class OutboxRepository {
         updated_at;
     `;
 
-    return events.map((e) => ({
+    return events
+      .filter((e) => e.status === OUTBOX_STATUS.PROCESSING)
+      .map((e) => ({
       id: e.id,
       eventType: e.event_type,
       payload: e.payload,

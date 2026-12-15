@@ -100,16 +100,41 @@ mediaApp.use(express.urlencoded({ extended: true, limit: "100kb" }));
 mediaApp.use(cookieParser());
 
 // 3. Health check endpoints cho Traefik Gateway & Monitoring
+const HEALTH_CACHE_TTL_MS = 5000;
+let cachedHealth: {
+  dbHealthy: boolean;
+  storageHealthy: boolean;
+  expiresAt: number;
+} | null = null;
+
 const healthHandler = async (_req: express.Request, res: express.Response) => {
-  let dbHealthy = false;
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    dbHealthy = true;
-  } catch {
+  const now = Date.now();
+  let dbHealthy: boolean;
+  let storageHealthy: boolean;
+
+  if (
+    envConfig.nodeEnv !== "test" &&
+    cachedHealth &&
+    now < cachedHealth.expiresAt
+  ) {
+    dbHealthy = cachedHealth.dbHealthy;
+    storageHealthy = cachedHealth.storageHealthy;
+  } else {
     dbHealthy = false;
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      dbHealthy = true;
+    } catch {
+      dbHealthy = false;
+    }
+    storageHealthy = await r2Service.checkStorageHealth().catch(() => false);
+    cachedHealth = {
+      dbHealthy,
+      storageHealthy,
+      expiresAt: now + HEALTH_CACHE_TTL_MS,
+    };
   }
 
-  const storageHealthy = await r2Service.checkStorageHealth().catch(() => false);
   const ok = dbHealthy && storageHealthy;
 
   res.status(ok ? 200 : 503).json({
@@ -125,6 +150,9 @@ const healthHandler = async (_req: express.Request, res: express.Response) => {
 };
 
 mediaApp.get("/health", healthHandler);
+mediaApp.get("/health/live", (_req, res) =>
+  res.status(200).json({ status: "ok", service: "media-service" }),
+);
 mediaApp.get("/api/v1/files/health", healthHandler);
 mediaApp.get("/files/health", healthHandler);
 

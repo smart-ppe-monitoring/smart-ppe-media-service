@@ -54,6 +54,22 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
   return isRedisConnected ? sharedRedisClient : null;
 }
 
+export async function closeSharedRateLimitRedisClient(): Promise<void> {
+  if (!sharedRedisClient) return;
+  const client = sharedRedisClient;
+  sharedRedisClient = null;
+  isRedisConnected = false;
+  try {
+    if (typeof client.quit === "function") {
+      await client.quit();
+    } else if (typeof client.disconnect === "function") {
+      client.disconnect();
+    }
+  } catch {
+    // Ignore close errors during shutdown
+  }
+}
+
 /**
  * Chuẩn hóa route prefix để chống chia tách rate limit buckets (SEC-25).
  * Các route dual-mount như /api/v1/files và /files chia sẻ chung bucket "/api/v1/files",

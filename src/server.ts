@@ -12,6 +12,7 @@ import mediaApp from "./media.app";
 import { envConfig } from "./config/env.config";
 import { storageCleanupSubscriber } from "./common/subscribers/storage-cleanup.subscriber";
 import { eventBus } from "./common/services/event-bus.service";
+import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
 import { prisma } from "./database/prisma.client";
 
 const PORT = envConfig.media.port || envConfig.port || 8890;
@@ -116,7 +117,7 @@ export async function handleMediaShutdown(signal: string): Promise<void> {
 
   try {
     // 0. SEC-12: Dừng Outbox Relay Worker và xả sạch các sự kiện còn tồn đọng (graceful drain)
-    storageCleanupSubscriber.stopPeriodicCleanup();
+    storageCleanupSubscriber.clear();
     stopOutboxRelay();
     try {
       const drained = await eventBus.relayPendingOutboxEvents(100);
@@ -154,9 +155,10 @@ export async function handleMediaShutdown(signal: string): Promise<void> {
       });
     }
 
-    // 3. Close EventBus connection
+    // 3. Close EventBus & RateLimit Redis connections
     await eventBus.close();
-    console.log("[Media Service] EventBus connection closed.");
+    await closeSharedRateLimitRedisClient().catch(() => {});
+    console.log("[Media Service] EventBus and Redis connections closed.");
 
     // 4. Disconnect Prisma DB client
     await prisma.$disconnect();

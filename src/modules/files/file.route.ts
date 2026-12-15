@@ -66,6 +66,14 @@ router.post(
   controller.cleanupOrphanFiles,
 );
 
+// 3.5. Internal M2M: Cho phép Cron Service kích hoạt dọn dẹp tệp rác định kỳ
+router.post(
+  "/internal/cleanup",
+  requireInternalServiceToken,
+  validate(cleanupFilesSchema, "body"),
+  controller.cleanupOrphanFiles,
+);
+
 // 4. Xác nhận đã upload file lên S3/R2 thành công (yêu cầu quyền FILE_UPLOAD, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho folder camera-videos - SEC-28)
 router.post(
   "/:id/confirm",
