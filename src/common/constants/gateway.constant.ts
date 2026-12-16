@@ -31,7 +31,7 @@ export const GATEWAY_HEADERS = {
   INTERNAL_SECRET: "x-gateway-secret",
 
   /**
-   * Token nội bộ M2M dùng để xác thực các cuộc gọi service-to-service.
+   * Token xác thực dịch vụ nội bộ M2M (Internal Service-to-Service).
    */
   INTERNAL_SERVICE_TOKEN: "x-internal-service-token",
 
@@ -85,4 +85,18 @@ export const GATEWAY_ROUTES = {
   MAINTENANCE: "/api/v1/maintenance",
   CRON: "/api/v1/cron",
   INTEGRATIONS: "/api/v1/integrations",
+  SITES: "/api/v1/sites",
+  ZONES: "/api/v1/zones",
+  RESTRICTED_AREAS: "/api/v1/restricted-areas",
+  SAFETY_RULES: "/api/v1/safety-rules",
+  CAMERAS: "/api/v1/cameras",
+  CAMERA_STREAMS: "/api/v1/camera-streams",
+  INCIDENTS: "/api/v1/incidents",
+  EVIDENCES: "/api/v1/evidences",
+  REPORTS: "/api/v1/reports",
+  STATISTICS: "/api/v1/statistics",
+  AI_MODELS: "/api/v1/ai-models",
+  AUDIT_LOGS: "/api/v1/audit-logs",
+  AI_LIVE: "/api/live",
+  AI_MODELS_LIVE: "/api/models",
 } as const;

@@ -1,8 +1,20 @@
 import { AUTH_REVOCATION_REDIS_KEYS } from "../constants/jwt.constant";
-import { getSharedRateLimitRedisClient } from "../../middlewares/rate-limit.middleware";
 
 export interface RevocationRedisLike {
   mget(...keys: string[]): Promise<Array<string | null>>;
+}
+
+export type RevocationRedisProvider = () => RevocationRedisLike | null;
+
+let defaultRedisProvider: RevocationRedisProvider | null = null;
+
+/**
+ * Registers the process-local Redis client getter for 1-arg `isTokenRevoked` calls.
+ */
+export function registerRevocationRedisProvider(
+  provider: RevocationRedisProvider | null,
+): void {
+  defaultRedisProvider = provider;
 }
 
 export async function isTokenRevoked(
@@ -14,7 +26,11 @@ export async function isTokenRevoked(
   }
 
   const redis =
-    redisClient !== undefined ? redisClient : getSharedRateLimitRedisClient();
+    redisClient !== undefined
+      ? redisClient
+      : defaultRedisProvider
+        ? defaultRedisProvider()
+        : null;
   if (!redis) {
     return false;
   }

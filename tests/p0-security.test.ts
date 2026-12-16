@@ -650,12 +650,14 @@ describe("P0 Security Vulnerabilities Patch Verification (SEC-01 - SEC-04, SEC-2
     test("fails fast in production when trusted Public Key is missing", () => {
       const origPublic = jwtConfig.publicKey;
       const origPrivate = jwtConfig.privateKey;
+      const origJwksUrl = (jwtConfig as any).authJwksUrl;
       const origNodeEnv = envConfig.nodeEnv;
       const origExistsSync = fs.existsSync;
 
       try {
         (jwtConfig as any).publicKey = "";
         (jwtConfig as any).privateKey = "";
+        (jwtConfig as any).authJwksUrl = "";
         (envConfig as any).nodeEnv = "production";
         // Giả lập keys không tồn tại trên ổ đĩa
         (fs as any).existsSync = () => false;
@@ -676,6 +678,7 @@ describe("P0 Security Vulnerabilities Patch Verification (SEC-01 - SEC-04, SEC-2
       } finally {
         (jwtConfig as any).publicKey = origPublic;
         (jwtConfig as any).privateKey = origPrivate;
+        (jwtConfig as any).authJwksUrl = origJwksUrl;
         (envConfig as any).nodeEnv = origNodeEnv;
         (fs as any).existsSync = origExistsSync;
       }

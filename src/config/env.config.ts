@@ -167,50 +167,6 @@ export const envSchema = z
     REPORTING_PORT: z.coerce.number().int().positive().default(8894),
     REPORTING_SERVICE_STANDALONE: z.string().default("false"),
     REPORTING_SERVICE_URL: z.string().default("http://localhost:8894"),
-
-
-
-    // ── Webhook ───────────────────────────────────────────────────────────────
-    WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
-    WEBHOOK_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
-
-    // ── Google OAuth2 ─────────────────────────────────────────────────────────
-    GOOGLE_CLIENT_ID: z.string().default(""),
-    GOOGLE_CLIENT_SECRET: z.string().default(""),
-    /**
-     * Danh sách Redirect URI được phép dùng trong Google OAuth2 flow.
-     * Phân cách bằng dấu phẩy. Ví dụ:
-     *   http://localhost:3000/auth/callback,https://myapp.com/auth/callback
-     * Bắt buộc khai báo trong môi trường production.
-     */
-    GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS: z.string().default(""),
-
-    // ── Application Base URL & Cloud Deployment ───────────────────────────────
-    APP_URL: z.string().default("http://localhost:7777"),
-    /** Domain công khai tự động gán bởi Render (vd: https://my-app.onrender.com) */
-    RENDER_EXTERNAL_URL: z.string().default(""),
-
-    // ── Mail Multi-Tier Dispatch Pipeline (Resend / Webhook / SMTP) ───────────
-    /** Khóa API Resend HTTPS REST (ưu tiên Tầng 1 - Port 443 không bao giờ bị chặn) */
-    RESEND_API_KEY: z.string().default(""),
-    /** URL HTTP Webhook relay email (Tầng 2 - Port 443 e.g. Google Apps Script) */
-    MAIL_WEBHOOK_URL: z.string().default(""),
-    MAIL_HOST: z.string().default("smtp.gmail.com"),
-    MAIL_PORT: z.coerce.number().int().positive().default(587),
-    MAIL_SECURE: z.string().default("false"),
-    MAIL_USER: z.string().default(""),
-    MAIL_PASS: z.string().default(""),
-    MAIL_FROM: z.string().default("App Template <noreply@gmail.com>"),
-
-    // ── Cloudflare Turnstile Captcha ──────────────────────────────────────────
-    TURNSTILE_ENABLED: z.string().default("false"),
-    TURNSTILE_SECRET_KEY: z.string().default(""),
-
-    // ── RFC 9116 Security.txt ─────────────────────────────────────────────────
-    SECURITY_CONTACT_EMAIL: z.string().default("security@example.com"),
-    SECURITY_POLICY_URL: z.string().default(""),
-    SECURITY_ACKNOWLEDGMENTS_URL: z.string().default(""),
-
   })
   // ── Production-only Constraints ───────────────────────────────────────────
   .refine(
@@ -279,22 +235,44 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      if (
-        typeof env.INTERNAL_SERVICE_TOKEN === "string" &&
-        env.INTERNAL_SERVICE_TOKEN.trim().length > 0
-      ) {
-        const trimmed = env.INTERNAL_SERVICE_TOKEN.trim();
-        return (
-          trimmed.length >= 32 &&
-          !trimmed.toLowerCase().includes("change_me")
-        );
-      }
-      return true;
+      return env.JWT_ALGORITHM === "RS256";
+    },
+    {
+      message:
+        "JWT_ALGORITHM bắt buộc phải là RS256 trong môi trường production cho dịch vụ vệ tinh",
+      path: ["JWT_ALGORITHM"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const trimmed =
+        typeof env.INTERNAL_SERVICE_TOKEN === "string"
+          ? env.INTERNAL_SERVICE_TOKEN.trim()
+          : "";
+      const lower = trimmed.toLowerCase();
+      return (
+        trimmed.length >= 32 &&
+        !lower.includes("change_me") &&
+        !lower.includes("change_in_production")
+      );
     },
     {
       message:
         "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 32 ký tự và không dùng giá trị mẫu trong môi trường production",
       path: ["INTERNAL_SERVICE_TOKEN"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const dbUrl = (env.MEDIA_DATABASE_URL || "").toLowerCase();
+      return !dbUrl.includes("localhost") && !dbUrl.includes("127.0.0.1");
+    },
+    {
+      message:
+        "MEDIA_DATABASE_URL không được trỏ tới localhost/127.0.0.1 trong môi trường production",
+      path: ["MEDIA_DATABASE_URL"],
     },
   )
   .refine(
@@ -545,43 +523,4 @@ export const envConfig = {
     },
   },
   redis: resolveRedisConfig(),
-  webhook: {
-    maxAttempts: _env.WEBHOOK_MAX_ATTEMPTS,
-    timeoutMs: _env.WEBHOOK_TIMEOUT_MS,
-  },
-  google: {
-    clientId: _env.GOOGLE_CLIENT_ID,
-    clientSecret: _env.GOOGLE_CLIENT_SECRET,
-    /**
-     * Danh sách Redirect URI được phép dùng trong OAuth flow (exact match).
-     * Trống trong development → fallback về localhost an toàn.
-     * Production → fail-fast nếu chưa khai báo.
-     */
-    allowedRedirectUris: _env.GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS
-      ? _env.GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS.split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [],
-  },
-  appUrl: _env.APP_URL,
-  renderExternalUrl: _env.RENDER_EXTERNAL_URL,
-  mail: {
-    host: _env.MAIL_HOST,
-    port: _env.MAIL_PORT,
-    secure: _env.MAIL_SECURE === "true",
-    user: _env.MAIL_USER,
-    pass: _env.MAIL_PASS,
-    from: _env.MAIL_FROM,
-    resendApiKey: _env.RESEND_API_KEY,
-    webhookUrl: _env.MAIL_WEBHOOK_URL,
-  },
-  turnstile: {
-    enabled: _env.TURNSTILE_ENABLED === "true",
-    secretKey: _env.TURNSTILE_SECRET_KEY,
-  },
-  securityTxt: {
-    contactEmail: _env.SECURITY_CONTACT_EMAIL,
-    policyUrl: _env.SECURITY_POLICY_URL,
-    acknowledgmentsUrl: _env.SECURITY_ACKNOWLEDGMENTS_URL,
-  },
 } as const;

@@ -5,6 +5,7 @@ import { GATEWAY_HEADERS } from "../common/constants/gateway.constant";
 import { envConfig } from "../config/env.config";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
+import { runWithTraceContext } from "../common/context/trace-context";
 
 export const REQUEST_ID_HEADER = GATEWAY_HEADERS.REQUEST_ID;
 
@@ -77,7 +78,15 @@ export function requestIdMiddleware(
   req.id = requestId;
   res.setHeader("X-Request-Id", requestId);
 
-  next();
+  runWithTraceContext(
+    {
+      traceId: requestId,
+      correlationId: requestId,
+      source: envConfig.serviceName,
+      startTime: Date.now(),
+    },
+    () => next(),
+  );
 }
 
 /**

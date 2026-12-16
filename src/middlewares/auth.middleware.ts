@@ -6,18 +6,22 @@ import { defaultJwksResolver } from "../common/helpers/jwks.helper";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
-import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
+import {
+  isTokenRevoked,
+  registerRevocationRedisProvider,
+} from "../common/helpers/token-revocation.helper";
+import { getSharedRateLimitRedisClient } from "./rate-limit.middleware";
+
+registerRevocationRedisProvider(getSharedRateLimitRedisClient);
 
 export function extractTokenFromRequest(req: Request): string | undefined {
-  let token = req.cookies?.accessToken;
-  if (!token) {
-    const authHeader = req.headers?.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      token = authHeader.split(" ")[1];
-    }
+  const authHeader = req.headers?.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
   }
 
-  return token;
+  return req.cookies?.accessToken;
 }
 
 export async function authMiddleware(
@@ -25,9 +29,8 @@ export async function authMiddleware(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  // SEC-10: Cấm truyền token xác thực qua query string (?token= hoặc ?ticket=) trên toàn bộ endpoints
-  // để triệt tiêu nguy cơ rò rỉ JWT qua access logs, reverse proxy và browser history (RFC 6750 Section 2.3 / CWE-598)
-  if (Boolean(req.query && (req.query.token || req.query.ticket))) {
+  // SEC-10: Cấm truyền token xác thực qua query string (?token=, ?ticket=, ?access_token=)
+  if (Boolean(req.query && (req.query.token || req.query.ticket || req.query.access_token))) {
     next(
       new AppError(
         "Không được phép truyền token xác thực qua query parameters để tránh rò rỉ qua access logs và browser history",
@@ -186,11 +189,14 @@ export async function authMiddleware(
     // Immediate Redis revocation check (fail-open if Redis unavailable)
     const resolvedUserId = payload.id || payload.sub || payload.userId;
     if (
-      await isTokenRevoked({
-        userId: resolvedUserId,
-        roleId: payload.roleId,
-        iat: payload.iat,
-      })
+      await isTokenRevoked(
+        {
+          userId: resolvedUserId,
+          roleId: payload.roleId,
+          iat: payload.iat,
+        },
+        getSharedRateLimitRedisClient(),
+      )
     ) {
       next(
         new AppError(

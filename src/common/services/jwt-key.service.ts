@@ -129,8 +129,9 @@ export class JwtKeyService {
       }
     }
 
-    // SEC-37: Chặn tự động sinh cặp khóa RSA ngẫu nhiên trong production làm phá vỡ kiến trúc Auth phi tập trung
-    if (!pubKeyValid) {
+    // SEC-37: Chặn tự động sinh cặp khóa RSA ngẫu nhiên trong production khi chưa cấu hình cả Public Key lẫn AUTH_JWKS_URL
+    const hasJwksFallback = Boolean(jwtConfig.authJwksUrl?.trim());
+    if (!pubKeyValid && !hasJwksFallback) {
       if (envConfig.nodeEnv === "production") {
         throw new Error(
           "FATAL: Trusted JWT Public Key not found or invalid in production environment. Decentralized authentication cannot function.",
@@ -259,74 +260,6 @@ export class JwtKeyService {
       format: "jwk",
     });
     return keyObject.export({ type: "spki", format: "pem" }).toString().trim();
-  }
-
-  /**
-   * Ký Access Token bằng thuật toán cấu hình (mặc định RS256 với RSA Private Key)
-   */
-  public signAccessToken(
-    payload: string | Buffer | object,
-    options?: jwt.SignOptions,
-  ): string {
-    if (this.algorithm === JWT_ALGORITHM.RS256) {
-      if (!this.privateKeyPem) {
-        throw new AppError(
-          "RSA Private Key không được cấu hình trên satellite microservice",
-          500,
-          ERROR_CODE.INTERNAL_SERVER_ERROR,
-        );
-      }
-      return jwt.sign(payload, this.privateKeyPem, {
-        algorithm: JWT_ALGORITHM.RS256,
-        keyid: this.keyId,
-        expiresIn: (options?.expiresIn ||
-          jwtConfig.accessExpiresIn) as jwt.SignOptions["expiresIn"],
-        ...options,
-      });
-    }
-
-    // Fallback sang HS256 nếu cấu hình chỉ định
-    return jwt.sign(payload, jwtConfig.accessSecret, {
-      algorithm: JWT_ALGORITHM.HS256,
-      expiresIn: (options?.expiresIn ||
-        jwtConfig.accessExpiresIn) as jwt.SignOptions["expiresIn"],
-      ...options,
-    });
-  }
-
-  /**
-   * Xác thực Access Token linh hoạt (hỗ trợ cả RS256 và HS256)
-   */
-  public verifyAccessToken<T = unknown>(
-    token: string,
-    options?: jwt.VerifyOptions,
-  ): T {
-    const decoded = jwt.decode(token, { complete: true });
-    if (!decoded || !decoded.header) {
-      throw new AppError("Invalid token format", 401, ERROR_CODE.TOKEN_INVALID);
-    }
-
-    const alg = decoded.header.alg;
-
-    if (alg === JWT_ALGORITHM.RS256) {
-      return jwt.verify(token, this.publicKeyPem, {
-        algorithms: [JWT_ALGORITHM.RS256],
-        ...options,
-      }) as T;
-    }
-
-    if (alg === JWT_ALGORITHM.HS256) {
-      return jwt.verify(token, jwtConfig.accessSecret, {
-        algorithms: [JWT_ALGORITHM.HS256],
-        ...options,
-      }) as T;
-    }
-
-    throw new AppError(
-      `Thuật toán ký token '${alg}' không được hỗ trợ`,
-      401,
-      ERROR_CODE.TOKEN_INVALID,
-    );
   }
 
   /**

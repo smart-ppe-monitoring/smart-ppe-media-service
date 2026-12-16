@@ -7,8 +7,11 @@ import {
   errorMiddleware,
   notFoundMiddleware,
 } from "./middlewares/error.middleware";
-import fileRoute from "./modules/files/file.route";
-import { rateLimitMiddleware } from "./middlewares/rate-limit.middleware";
+import fileRoute, { fileInternalRouter } from "./modules/files/file.route";
+import {
+  rateLimitMiddleware,
+  internalRateLimitMiddleware,
+} from "./middlewares/rate-limit.middleware";
 import {
   requestIdMiddleware,
   requireGatewayOrigin,
@@ -92,7 +95,32 @@ const corsOptions: cors.CorsOptions = {
   credentials: true,
 };
 mediaApp.use(cors(corsOptions));
-mediaApp.use(morgan(envConfig.nodeEnv === "production" ? "combined" : "dev"));
+morgan.token("sanitized-url", (req: express.Request) => {
+  const raw = req.originalUrl || req.url || "/";
+  const qIdx = raw.indexOf("?");
+  if (qIdx === -1) return raw;
+  const pathname = raw.slice(0, qIdx);
+  const params = new URLSearchParams(raw.slice(qIdx + 1));
+  for (const key of [
+    "token",
+    "ticket",
+    "access_token",
+    "sig",
+    "X-Amz-Signature",
+    "X-Amz-Credential",
+    "X-Amz-Security-Token",
+  ]) {
+    if (params.has(key)) params.set(key, "[REDACTED]");
+  }
+  return `${pathname}?${params.toString()}`;
+});
+mediaApp.use(
+  morgan(
+    envConfig.nodeEnv === "production"
+      ? ':remote-addr - :remote-user [:date[clf]] ":method :sanitized-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'
+      : ":method :sanitized-url :status :response-time ms - :res[content-length]",
+  ),
+);
 // SEC-44: Restrict global body parsers to 100kb to prevent V8 Event Loop starvation and JSON ReDoS.
 // Direct file uploads stream via Multer multipart or direct S3/R2 presigned URLs.
 mediaApp.use(express.json({ limit: "100kb" }));
@@ -163,6 +191,18 @@ if (envConfig.nodeEnv !== "production") {
 }
 
 // 4. Mount File & Media Routes (dual-mount hỗ trợ cả prefix /api/v1/files và /files)
+// Internal M2M routes bypass requireGatewayOrigin (fail-closed via requireInternalServiceToken + Traefik block)
+mediaApp.use(
+  "/api/v1/files/internal",
+  internalRateLimitMiddleware,
+  fileInternalRouter,
+);
+mediaApp.use(
+  "/files/internal",
+  internalRateLimitMiddleware,
+  fileInternalRouter,
+);
+
 // SEC-09: Mount requireGatewayOrigin để bảo vệ endpoints khỏi bypass API Gateway
 mediaApp.use(
   "/api/v1/files",

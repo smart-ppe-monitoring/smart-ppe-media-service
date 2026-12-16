@@ -7,6 +7,8 @@ export const SYSTEM_CONFIG_CATEGORY = {
 
 export type SystemConfigCategory = keyof typeof SYSTEM_CONFIG_CATEGORY;
 
+export const SYSTEM_CONFIG_REDACTED_VALUE = "[REDACTED]" as const;
+
 export const FEATURE_FLAGS = {
   REGISTRATION_ENABLED: "feature.registration.enabled",
   NOTIFICATIONS_ENABLED: "feature.notifications.enabled",
@@ -16,6 +18,24 @@ export const FEATURE_FLAGS = {
 } as const;
 
 export type FeatureFlagKey = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS];
+
+export const DEFAULT_ALLOWED_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+  "image/gif",
+  "image/tiff",
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "text/plain",
+  "text/csv",
+  "video/mp4",
+  "audio/mpeg",
+] as const;
 
 export const DEFAULT_SYSTEM_CONFIGS = [
   {
@@ -60,14 +80,14 @@ export const DEFAULT_SYSTEM_CONFIGS = [
     value: true,
     description: "Bật hệ thống gửi thông báo và email tự động",
     category: SYSTEM_CONFIG_CATEGORY.FEATURE_FLAG,
-    isPublic: false,
+    isPublic: true,
   },
   {
     key: FEATURE_FLAGS.WEBHOOKS_ENABLED,
     value: true,
     description: "Bật hạ tầng Webhook dispatching và retry worker",
     category: SYSTEM_CONFIG_CATEGORY.FEATURE_FLAG,
-    isPublic: false,
+    isPublic: true,
   },
   {
     key: FEATURE_FLAGS.AI_ENABLED,
@@ -79,7 +99,7 @@ export const DEFAULT_SYSTEM_CONFIGS = [
   {
     key: FEATURE_FLAGS.SOCIAL_LOGIN_ENABLED,
     value: true,
-    description: "Bật tính năng đăng nhập mạng xã hội (Google, Zalo)",
+    description: "Bật tính năng đăng nhập mạng xã hội (Google)",
     category: SYSTEM_CONFIG_CATEGORY.FEATURE_FLAG,
     isPublic: true,
   },
@@ -94,19 +114,8 @@ export const DEFAULT_SYSTEM_CONFIGS = [
   },
   {
     key: "storage.allowed_mime_types",
-    value: [
-      "image/*",
-      "application/pdf",
-      "application/msword",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "application/vnd.ms-excel",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "text/plain",
-      "text/csv",
-      "video/mp4",
-      "audio/mpeg",
-    ],
-    description: "Danh sách MIME types hoặc mẫu wildcard cho phép tải lên",
+    value: [...DEFAULT_ALLOWED_MIME_TYPES],
+    description: "Danh sách MIME types an toàn cho phép tải lên (loại trừ SVG)",
     category: SYSTEM_CONFIG_CATEGORY.GENERAL,
     isPublic: true,
   },
@@ -126,7 +135,21 @@ export const DEFAULT_SYSTEM_CONFIGS = [
     category: SYSTEM_CONFIG_CATEGORY.GENERAL,
     isPublic: true,
   },
+
+  // AI Vision Live Engine Configurations
+  {
+    key: "ai.live_max_sessions",
+    value: 16,
+    description:
+      "Số luồng camera AI Live chạy đồng thời tối đa (cập nhật động cho AI service)",
+    category: SYSTEM_CONFIG_CATEGORY.INTEGRATION,
+    isPublic: true,
+  },
 ] as const;
+
+export const AI_CONFIG_KEYS = {
+  LIVE_MAX_SESSIONS: "ai.live_max_sessions",
+} as const;
 
 export const STORAGE_CONFIG_KEYS = {
   MAX_FILE_SIZE_MB: "storage.max_file_size_mb",
@@ -134,23 +157,5 @@ export const STORAGE_CONFIG_KEYS = {
   UPLOAD_EXPIRES_SECONDS: "storage.upload_expires_seconds",
   DOWNLOAD_EXPIRES_SECONDS: "storage.download_expires_seconds",
 } as const;
-
-export const DEFAULT_ALLOWED_MIME_TYPES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/avif",
-  "image/gif",
-  "image/tiff",
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "text/plain",
-  "text/csv",
-  "video/mp4",
-  "audio/mpeg",
-] as const;
 
 export const SYSTEM_CONFIG_PUBSUB_CHANNEL = "system_config:events";

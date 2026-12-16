@@ -26,8 +26,26 @@ import {
   cleanupFilesSchema,
 } from "./file.validation";
 
-const router = Router();
 const controller = new FileController();
+
+export const fileInternalRouter = Router();
+
+fileInternalRouter.post(
+  "/cleanup",
+  requireInternalServiceToken,
+  validate(cleanupFilesSchema, "body"),
+  controller.cleanupOrphanFiles,
+);
+
+fileInternalRouter.get(
+  "/camera-videos/:id/presign",
+  requireInternalServiceToken,
+  validate(fileIdParamSchema, "params"),
+  validate(internalCameraVideoPresignQuerySchema, "query"),
+  controller.getInternalCameraVideoPresign,
+);
+
+const router = Router();
 
 // 1. Xin presigned upload URL (yêu cầu đăng nhập và có quyền FILE_UPLOAD, FILE_MANAGE hoặc PPE_CAMERA_MANAGE cho folder camera-videos)
 router.post(

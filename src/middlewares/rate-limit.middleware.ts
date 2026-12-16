@@ -19,7 +19,7 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
   if (
     process.env.NODE_ENV === "test" ||
     Boolean(process.env.NODE_TEST_CONTEXT) ||
-    process.argv.some((arg) => arg.includes("test")) ||
+    process.env.npm_lifecycle_event === "test" ||
     !envConfig.redis.enabled
   ) {
     return null;
@@ -129,8 +129,16 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
     const redis = options.redisClient ?? getSharedRateLimitRedisClient();
     if (!redis) {
       const record = requestCounts.get(key);
-
       if (!record || now > record.resetAt) {
+        if (requestCounts.size >= 50_000) {
+          for (const [k, v] of requestCounts.entries()) {
+            if (now > v.resetAt) requestCounts.delete(k);
+          }
+          if (requestCounts.size >= 50_000) {
+            const firstKey = requestCounts.keys().next().value;
+            if (firstKey !== undefined) requestCounts.delete(firstKey);
+          }
+        }
         const resetAt = now + windowMs;
         requestCounts.set(key, { count: 1, resetAt });
 
@@ -226,6 +234,15 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
 
       const record = requestCounts.get(key);
       if (!record || now > record.resetAt) {
+        if (requestCounts.size >= 50_000) {
+          for (const [k, v] of requestCounts.entries()) {
+            if (now > v.resetAt) requestCounts.delete(k);
+          }
+          if (requestCounts.size >= 50_000) {
+            const firstKey = requestCounts.keys().next().value;
+            if (firstKey !== undefined) requestCounts.delete(firstKey);
+          }
+        }
         const resetAt = now + windowMs;
         requestCounts.set(key, { count: 1, resetAt });
         res.setHeader("X-RateLimit-Limit", maxRequests);
@@ -289,4 +306,13 @@ export const sharpRateLimitMiddleware = createRateLimiter({
     const clientIp = req.ip || req.socket.remoteAddress || "unknown";
     return `sharp:${clientIp}`;
   },
+});
+
+/**
+ * Rate Limiter dành riêng cho kênh gọi nội bộ M2M (/internal/*).
+ */
+export const internalRateLimitMiddleware = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 1200,
+  message: "Internal service rate limit exceeded",
 });

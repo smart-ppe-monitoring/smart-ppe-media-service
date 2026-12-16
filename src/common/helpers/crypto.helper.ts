@@ -4,27 +4,53 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12; // 96-bit IV chuẩn cho GCM
 const AUTH_TAG_LENGTH = 16; // 128-bit auth tag
 
+let nodeEnvProvider: (() => string | undefined) | null = null;
+
+/**
+ * Registers an optional runtime NODE_ENV provider (e.g. `() => envConfig.nodeEnv`)
+ * so services that toggle envConfig in unit tests enforce the same production key guard.
+ */
+export function registerCryptoNodeEnvProvider(
+  provider: (() => string | undefined) | null,
+): void {
+  nodeEnvProvider = provider;
+}
+
 /**
  * Trích xuất / chuẩn hóa 32-byte key từ master key string qua SHA-256.
- * Ném lỗi nghiêm ngặt nếu thiếu ENCRYPTION_KEY / APP_SECRET trên môi trường production (SEC-27).
+ * Ném lỗi fail-fast nếu thiếu key hoặc dùng key yếu trong production (chống SEC-05 / SEC-10 / SEC-27).
  */
 export function getMasterKeyBuffer(customKey?: string): Buffer {
   const rawKey =
     customKey ||
     process.env.ENCRYPTION_KEY ||
+    process.env.MASTER_ENCRYPTION_KEY ||
     process.env.APP_SECRET;
+  const activeNodeEnv = nodeEnvProvider?.() ?? process.env.NODE_ENV;
 
   if (!rawKey) {
-    if (process.env.NODE_ENV === "production") {
+    if (activeNodeEnv === "production") {
       throw new Error(
-        "ENCRYPTION_KEY or APP_SECRET must be explicitly configured in production. Plaintext fallback keys are prohibited.",
+        "ENCRYPTION_KEY or APP_SECRET must be explicitly configured in production",
       );
     }
+    return crypto
+      .createHash("sha256")
+      .update("dev-smart-ppe-master-encryption-key-32b")
+      .digest();
   }
 
-  const effectiveKey =
-    rawKey || "default-smart-ppe-master-encryption-key-32b";
-  return crypto.createHash("sha256").update(effectiveKey).digest();
+  if (
+    activeNodeEnv === "production" &&
+    (rawKey.includes("default-smart-ppe") ||
+      rawKey.toLowerCase().includes("change_me") ||
+      rawKey.length < 32)
+  ) {
+    throw new Error(
+      "ENCRYPTION_KEY or APP_SECRET must be securely configured with at least 32 characters in production",
+    );
+  }
+  return crypto.createHash("sha256").update(rawKey).digest();
 }
 
 /**
@@ -78,6 +104,18 @@ export function decryptSecret(
     throw new Error("Invalid hex encoding in encrypted secret");
   }
 
+  if (ivHex.length !== IV_LENGTH * 2) {
+    throw new Error(
+      `Invalid initialization vector length; must be ${IV_LENGTH} bytes (${IV_LENGTH * 2} hex chars)`,
+    );
+  }
+
+  if (authTagHex.length !== AUTH_TAG_LENGTH * 2) {
+    throw new Error(
+      `Invalid authentication tag length; must be ${AUTH_TAG_LENGTH} bytes (${AUTH_TAG_LENGTH * 2} hex chars)`,
+    );
+  }
+
   const key = getMasterKeyBuffer(customKey);
   const iv = Buffer.from(ivHex, "hex");
   const authTag = Buffer.from(authTagHex, "hex");
@@ -120,6 +158,9 @@ export function generateApiKey(prefix = "ak_live_"): {
  * Băm API Key thành chuỗi SHA-256 hex để tra cứu trong database.
  */
 export function hashApiKey(key: string): string {
+  if (!key || typeof key !== "string" || key.trim().length === 0) {
+    throw new Error("API key must be a non-empty string");
+  }
   return crypto.createHash("sha256").update(key.trim()).digest("hex");
 }
 
@@ -208,6 +249,8 @@ export function verifyHmacSignature(
  * Tương thích với verificationToken, passwordResetToken và refreshToken.
  */
 export function hashToken(token: string): string {
-  if (!token) return "";
+  if (!token || typeof token !== "string" || token.trim().length === 0) {
+    throw new Error("Token must be a non-empty string");
+  }
   return crypto.createHash("sha256").update(token).digest("hex");
 }

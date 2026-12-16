@@ -134,9 +134,6 @@ export class R2Service {
     const isProduction = process.env.NODE_ENV === "production";
     const resolvedAccessKey = (accessKeyId || "").trim();
     const resolvedSecretKey = (secretAccessKey || "").trim();
-    const hasCustomExplicitCreds = Boolean(
-      options?.accessKeyId && options?.secretAccessKey,
-    );
     const defaultMinioAccessKeys = new Set(["minio_admin", "minioadmin"]);
     const defaultMinioSecretKeys = new Set([
       "minio_admin_secret",
@@ -354,9 +351,9 @@ export class R2Service {
     } catch (err: any) {
       console.warn(
         "[R2Service] listObjects failed or bucket not accessible:",
-        err.message,
+        err?.message || err,
       );
-      return [];
+      throw err;
     }
   }
 

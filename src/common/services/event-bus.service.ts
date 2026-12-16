@@ -42,7 +42,7 @@ export interface DlqRecord {
 
 const isTestEnv =
   process.env.NODE_ENV === "test" ||
-  process.argv.some((arg) => arg.includes("test")) ||
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
   process.env.npm_lifecycle_event === "test";
 
 /**
@@ -119,17 +119,19 @@ export class EventBusService {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: (times) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null;
-          }
-          return Math.min(times * 200, 500);
-        },
+        retryStrategy: (times) => Math.min(times * 200, 5000),
       });
 
-      this.redisConnection.on("connect", () => {
+      this.redisConnection.on("ready", () => {
         this.isRedisAvailable = true;
+      });
+
+      this.redisConnection.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisConnection.on("end", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisConnection.on("error", () => {
@@ -268,7 +270,8 @@ export class EventBusService {
    */
   private async enqueueEnvelope(
     envelope: EventEnvelope,
-  ): Promise<"queue" | "in_memory"> {
+    options?: { skipInMemoryFallback?: boolean },
+  ): Promise<"queue" | "in_memory" | "failed"> {
     if (this.isRedisAvailable) {
       try {
         if (
@@ -289,11 +292,18 @@ export class EventBusService {
           return "queue";
         }
       } catch {
-        // Fallback in-memory
+        // Fallback in-memory bên dưới nếu được phép
       }
     }
 
+    if (options?.skipInMemoryFallback) {
+      return "failed";
+    }
+
     // In-memory queue fallback
+    if (this.inMemoryQueue.length >= 5000) {
+      this.inMemoryQueue.shift();
+    }
     this.inMemoryQueue.push({
       id: envelope.id,
       envelope,
@@ -506,6 +516,17 @@ export class EventBusService {
     return true;
   }
 
+  private sanitizeDlqPayload<T>(payload: T): T {
+    if (!payload || typeof payload !== "object") return payload;
+    const clone = { ...(payload as Record<string, unknown>) };
+    for (const field of SENSITIVE_OUTBOX_FIELDS) {
+      if (field in clone && clone[field] !== undefined && clone[field] !== null) {
+        clone[field] = "[REDACTED]";
+      }
+    }
+    return clone as T;
+  }
+
   /**
    * Đưa sự kiện vào Dead-Letter Queue (DLQ) khi vượt quá số lần thử tối đa
    */
@@ -514,8 +535,12 @@ export class EventBusService {
     error: string,
     attempts: number,
   ): Promise<void> {
+    const sanitizedEnvelope: EventEnvelope = {
+      ...envelope,
+      payload: this.sanitizeDlqPayload(envelope.payload),
+    };
     const record: DlqRecord = {
-      envelope,
+      envelope: sanitizedEnvelope,
       error,
       failedAt: Date.now(),
       attempts,
@@ -586,9 +611,16 @@ export class EventBusService {
           ) {
             await this.dispatchDirectly(envelope);
           } else {
-            // Ngược lại (ví dụ worker relay sự kiện của satellite notification-service):
-            // Enqueue vào BullMQ để notification-service tiêu thụ
-            await this.enqueueEnvelope(envelope);
+            // Ngược lại (ví dụ worker relay sự kiện của satellite khác):
+            // Bắt buộc phải enqueue bền vững vào BullMQ trước khi markPublished
+            const dest = await this.enqueueEnvelope(envelope, {
+              skipInMemoryFallback: true,
+            });
+            if (dest !== "queue") {
+              throw new Error(
+                `[EventBus] Redis BullMQ unavailable for outbox relay of ${record.eventType}`,
+              );
+            }
           }
 
           await this.outboxRepo.markPublished(record.id);
@@ -720,7 +752,7 @@ export class EventBusService {
    */
   public startWorker(): Worker<EventEnvelope> | null {
     if (this.worker) return this.worker;
-    if (!this.isRedisAvailable || !this.redisConnection) {
+    if (!this.redisConnection || isTestEnv || !envConfig.redis.enabled) {
       return null;
     }
 
@@ -729,11 +761,14 @@ export class EventBusService {
         ? (this.redisConnection as any).duplicate({
             maxRetriesPerRequest: null,
             enableReadyCheck: false,
+            lazyConnect: false,
+            retryStrategy: (times: number) => Math.min(times * 200, 5000),
           })
         : this.redisConnection;
 
     if (workerConnection !== this.redisConnection) {
       this.workerRedis = workerConnection;
+      workerConnection.on?.("error", () => {});
     }
 
     this.worker = new Worker<EventEnvelope>(
@@ -746,6 +781,10 @@ export class EventBusService {
         concurrency: 5,
       },
     );
+
+    this.worker.on("error", (err) => {
+      console.warn("[EventBus] BullMQ worker error:", err?.message || err);
+    });
 
     this.worker.on("failed", (job, err) => {
       if (!job) return;

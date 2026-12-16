@@ -11,7 +11,13 @@ import { jwtKeyService } from "../common/services/jwt-key.service";
 import { defaultJwksResolver } from "../common/helpers/jwks.helper";
 import { jwtConfig } from "../config/jwt.config";
 import { extractTokenFromRequest } from "./auth.middleware";
-import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
+import {
+  isTokenRevoked,
+  registerRevocationRedisProvider,
+} from "../common/helpers/token-revocation.helper";
+import { getSharedRateLimitRedisClient } from "./rate-limit.middleware";
+
+registerRevocationRedisProvider(getSharedRateLimitRedisClient);
 
 export interface VerifyJwtLocallyOptions {
   /**
@@ -100,9 +106,8 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
-    // SEC-10: Cấm truyền token xác thực qua query string (?token= hoặc ?ticket=) trên toàn bộ endpoints
-    // để triệt tiêu nguy cơ rò rỉ JWT qua access logs, reverse proxy và browser history (RFC 6750 Section 2.3 / CWE-598)
-    if (Boolean(req.query && (req.query.token || req.query.ticket))) {
+    // SEC-10: Cấm truyền token xác thực qua query string (?token=, ?ticket=, ?access_token=)
+    if (Boolean(req.query && (req.query.token || req.query.ticket || req.query.access_token))) {
       return next(
         new AppError(
           "Không được phép truyền token xác thực qua query parameters để tránh rò rỉ qua access logs và browser history",
@@ -167,9 +172,12 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
           algorithms: [JWT_ALGORITHM.RS256],
         }) as AccessTokenClaims;
       } catch (verifyErr) {
+        const isTemporalError =
+          verifyErr instanceof jwt.TokenExpiredError ||
+          verifyErr instanceof jwt.NotBeforeError;
         const jwksUri = options.jwksUri || jwtConfig.authJwksUrl;
-        // SEC-36: forceRefresh qua resolver dùng chung (tự tôn trọng cooldown 10s)
-        if (kid && autoRefreshOnUnknownKid && jwksUri) {
+        // SEC-36: forceRefresh qua resolver dùng chung (không refresh khi token đã hết hạn hoặc chưa đến hạn)
+        if (!isTemporalError && kid && autoRefreshOnUnknownKid && jwksUri) {
           try {
             const refreshedKey = await defaultJwksResolver.resolveKey(
               jwksUri,
@@ -216,11 +224,14 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
         (payload as any).sub || payload.id || (payload as any).userId;
       if (
         payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET &&
-        (await isTokenRevoked({
-          userId: resolvedUserId,
-          roleId: payload.roleId,
-          iat: (payload as { iat?: number }).iat,
-        }))
+        (await isTokenRevoked(
+          {
+            userId: resolvedUserId,
+            roleId: payload.roleId,
+            iat: (payload as { iat?: number }).iat,
+          },
+          getSharedRateLimitRedisClient(),
+        ))
       ) {
         throw new AppError(
           "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",

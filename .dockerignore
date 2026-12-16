@@ -4,3 +4,7 @@ dist
 .env.*
 *.log
 .git
+keys/*.pem
+keys/*private*
+*.key
+!keys/*.pub*

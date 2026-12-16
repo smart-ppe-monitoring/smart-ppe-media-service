@@ -53,6 +53,10 @@ export class StorageCleanupSubscriber {
 
           // SEC-17: Lên lịch dọn dẹp vật lý trên R2 khi hết hạn URL mà tệp vẫn chưa được confirm
           const expiresAtMs = new Date(expiresAt).getTime();
+          if (!Number.isFinite(expiresAtMs)) {
+            this.trackedUnconfirmedFiles.delete(fileId);
+            return;
+          }
           const delayMs = Math.max(0, expiresAtMs - Date.now());
           const safeDelay = Math.min(delayMs, 24 * 60 * 60 * 1000);
           const timer = setTimeout(async () => {
@@ -160,18 +164,13 @@ export class StorageCleanupSubscriber {
       }
 
       // Cô lập nguyên tử trước khi xóa vật lý trên R2 để chống race với confirmUpload đồng thời
-      if (
-        (file as any).deletedAt == null &&
-        typeof this.fileRepository.claimExpiredUnconfirmedForCleanup === "function"
-      ) {
+      if (typeof this.fileRepository.claimExpiredUnconfirmedForCleanup === "function") {
         const claimed =
           await this.fileRepository.claimExpiredUnconfirmedForCleanup(fileId);
         if (!claimed) {
+          this.trackedUnconfirmedFiles.delete(fileId);
           const rechecked = await lookup(fileId);
-          if (!rechecked || rechecked.isConfirmed !== false) {
-            this.trackedUnconfirmedFiles.delete(fileId);
-            return Boolean(rechecked?.isConfirmed);
-          }
+          return Boolean(rechecked?.isConfirmed);
         }
       }
 

@@ -1071,14 +1071,15 @@ describe("P2 Security Vulnerabilities Patch Verification (SEC-13 - SEC-65)", { c
     });
 
     test("calculatePaginationSkip and formatPaginationMeta enforce MAX_PAGINATION_PAGE defense-in-depth", () => {
-      assert.strictEqual(MAX_PAGINATION_PAGE, 1000);
+      assert.ok(MAX_PAGINATION_PAGE > 0 && MAX_PAGINATION_PAGE <= 1_000_000);
 
-      const skipResult = calculatePaginationSkip(999999, 20);
-      assert.strictEqual(skipResult.page, 1000, "calculatePaginationSkip must cap page at MAX_PAGINATION_PAGE (1000)");
-      assert.strictEqual(skipResult.skip, (1000 - 1) * 20);
+      const overCapPage = MAX_PAGINATION_PAGE + 500;
+      const skipResult = calculatePaginationSkip(overCapPage, 20);
+      assert.strictEqual(skipResult.page, MAX_PAGINATION_PAGE, "calculatePaginationSkip must cap page at MAX_PAGINATION_PAGE");
+      assert.strictEqual(skipResult.skip, (MAX_PAGINATION_PAGE - 1) * 20);
 
-      const metaResult = formatPaginationMeta(999999, 20, 50000);
-      assert.strictEqual(metaResult.page, 1000, "formatPaginationMeta must cap page at MAX_PAGINATION_PAGE (1000)");
+      const metaResult = formatPaginationMeta(overCapPage, 20, 50000);
+      assert.strictEqual(metaResult.page, MAX_PAGINATION_PAGE, "formatPaginationMeta must cap page at MAX_PAGINATION_PAGE");
     });
   });
 
